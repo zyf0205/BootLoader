@@ -54,9 +54,10 @@ flowchart TD
     rollback -->|"恢复并复位"| boot
 ```
 
-分层：`core`（启动编排）→ `app`（决策/升级编排）→ `protocols`（YMODEM）→
-`drivers`（USART/Flash/CRC32）→ `modules`（board/LED/按键/SysTick/Boot API）；
-`crypto/`（SHA-256、RSA 验签、manifest）为平台无关的纯算法层。
+分层：`src/` 内按职责划分——启动与业务编排（`main.c`、`boot.c`、`boot_policy.c`、
+`updater.c`）、升级协议（`ymodem.c`、`crc16.c`）、硬件驱动（`usart.c`、`flash.c`、
+`crc32.c`）、板级模块（`led.c`、`key.c`、`systick.c`、`board.h`、`boot_api.h`）；
+`sha256.c`、`rsa_verify.c`、`fw_manifest.c`、`boot_pubkey.c` 为平台无关的纯算法层。
 
 ## 技术亮点
 
@@ -84,15 +85,20 @@ flowchart TD
 ```text
 BootLoader/
 ├── bootloader/              Bootloader 独立 Keil/EIDE 工程
-│   ├── app/                 启动决策、升级流程、回滚执行
-│   ├── config/              分区、超时和版本配置
-│   ├── core/                main 和异常处理
-│   ├── crypto/              SHA-256、RSA-2048 验签、manifest、公钥常量
-│   ├── drivers/             USART DMA、Flash（含备份/恢复）、CRC32
-│   ├── protocols/ymodem/    平台无关 YMODEM 接收状态机
-│   ├── modules/             board、LED、按键、SysTick、Boot API
-│   └── libraries/           CMSIS 和 STM32 StdPeriph
-├── app/                     演示 APP 独立 Keil/EIDE 工程
+│   ├── include/             工程头文件：配置、分区、驱动、模块、协议、验签
+│   ├── src/                 工程源码：启动/升级、YMODEM、驱动、模块、SHA-256/RSA
+│   ├── lib/cmsis/           Cortex-M4 CMSIS 头文件、启动文件、系统时钟
+│   ├── lib/stdperiph/       实际使用的 STM32F4 StdPeriph 驱动子集
+│   ├── .eide/               EIDE 工程配置
+│   ├── bootloader.uvprojx   Keil 工程
+│   └── bootloader.code-workspace
+├── app/                     演示 APP 独立 Keil/EIDE 工程（与 bootloader 结构一致）
+│   ├── include/             工程头文件：版本、分区、驱动、模块
+│   ├── src/                 APP 源码
+│   ├── lib/                 CMSIS 与 StdPeriph 子集
+│   ├── .eide/
+│   ├── app.uvprojx
+│   └── app.code-workspace
 ├── tools/                   签名工具 fw_sign.py + 板级测试脚本 hil_test.py
 ├── keys/                    演示 RSA-2048 密钥（仅演示用）
 ├── docs/                    构建、设计、升级和测试文档

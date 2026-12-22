@@ -10,31 +10,31 @@ virtualFolder:
   folders:
     - name: Core
       files:
-        - path: core/main.c
-        - path: core/stm32f4xx_it.c
+        - path: src/main.c
+        - path: src/stm32f4xx_it.c
       folders: []
     - name: Modules
       files:
-        - path: modules/led/led.c
-        - path: modules/systick/systick.c
-        - path: modules/key/key.c
+        - path: src/led.c
+        - path: src/systick.c
+        - path: src/key.c
       folders: []
     - name: Drivers
       files:
-        - path: drivers/usart/usart.c
+        - path: src/usart.c
       folders: []
     - name: CMSIS
       files:
-        - path: libraries/cmsis/startup/startup_stm32f40_41xxx.s
-        - path: libraries/cmsis/system/system_stm32f4xx.c
+        - path: lib/cmsis/startup_stm32f40_41xxx.s
+        - path: lib/cmsis/system_stm32f4xx.c
       folders: []
     - name: StdPeriph
       files:
-        - path: libraries/stdperiph/src/misc.c
-        - path: libraries/stdperiph/src/stm32f4xx_gpio.c
-        - path: libraries/stdperiph/src/stm32f4xx_rcc.c
-        - path: libraries/stdperiph/src/stm32f4xx_usart.c
-        - path: libraries/stdperiph/src/stm32f4xx_dma.c
+        - path: lib/stdperiph/misc.c
+        - path: lib/stdperiph/stm32f4xx_gpio.c
+        - path: lib/stdperiph/stm32f4xx_rcc.c
+        - path: lib/stdperiph/stm32f4xx_usart.c
+        - path: lib/stdperiph/stm32f4xx_dma.c
       folders: []
 dependenceList: []
 outDir: build
@@ -47,19 +47,9 @@ targets:
         - STM32F411xE
         - USE_STDPERIPH_DRIVER
       incList:
-        - core
-        - config
-        - modules/board
-        - modules/led
-        - modules/systick
-        - modules/key
-        - modules/bootapi
-        - drivers/usart
-        - libraries/cmsis/inc
-        - libraries/cmsis/system
-        - libraries/stdperiph/inc
-        - .cmsis/include
-        - RTE/_app
+        - include
+        - lib/cmsis
+        - lib/stdperiph
       libList: []
     excludeList: []
     settings:

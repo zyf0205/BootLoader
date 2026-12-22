@@ -37,7 +37,7 @@
           <bCustSvd>0</bCustSvd>
           <UseEnv>0</UseEnv>
           <BinPath></BinPath>
-          <IncludePath>./core;./config;./modules/board;./modules/led;./modules/systick;./modules/key;./modules/bootapi;./drivers/usart;./libraries/cmsis/inc;./libraries/cmsis/system;./libraries/stdperiph/inc</IncludePath>
+          <IncludePath>./include;./lib/cmsis;./lib/stdperiph</IncludePath>
           <LibPath></LibPath>
           <RegisterFilePath></RegisterFilePath>
           <DBRegisterFilePath></DBRegisterFilePath>
@@ -339,7 +339,7 @@
               <MiscControls></MiscControls>
               <Define>STM32F411xE,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>./core;./config;./modules/board;./modules/led;./modules/systick;./modules/key;./modules/bootapi;./drivers/usart;./libraries/cmsis/inc;./libraries/cmsis/system;./libraries/stdperiph/inc</IncludePath>
+              <IncludePath>./include;./lib/cmsis;./lib/stdperiph</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -357,7 +357,7 @@
               <MiscControls></MiscControls>
               <Define></Define>
               <Undefine></Undefine>
-              <IncludePath>./core;./config;./modules/board;./modules/led;./modules/systick;./modules/key;./modules/bootapi;./drivers/usart;./libraries/cmsis/inc;./libraries/cmsis/system;./libraries/stdperiph/inc</IncludePath>
+              <IncludePath>./include;./lib/cmsis;./lib/stdperiph</IncludePath>
             </VariousControls>
           </Aads>
           <LDads>
@@ -383,39 +383,39 @@
         <Group>
           <GroupName>Core</GroupName>
           <Files>
-            <File><FileName>main.c</FileName><FileType>1</FileType><FilePath>core/main.c</FilePath></File>
-            <File><FileName>stm32f4xx_it.c</FileName><FileType>1</FileType><FilePath>core/stm32f4xx_it.c</FilePath></File>
+            <File><FileName>main.c</FileName><FileType>1</FileType><FilePath>src/main.c</FilePath></File>
+            <File><FileName>stm32f4xx_it.c</FileName><FileType>1</FileType><FilePath>src/stm32f4xx_it.c</FilePath></File>
           </Files>
         </Group>
         <Group>
           <GroupName>Modules</GroupName>
           <Files>
-             <File><FileName>led.c</FileName><FileType>1</FileType><FilePath>modules/led/led.c</FilePath></File>
-             <File><FileName>systick.c</FileName><FileType>1</FileType><FilePath>modules/systick/systick.c</FilePath></File>
-             <File><FileName>key.c</FileName><FileType>1</FileType><FilePath>modules/key/key.c</FilePath></File>
+             <File><FileName>led.c</FileName><FileType>1</FileType><FilePath>src/led.c</FilePath></File>
+             <File><FileName>systick.c</FileName><FileType>1</FileType><FilePath>src/systick.c</FilePath></File>
+             <File><FileName>key.c</FileName><FileType>1</FileType><FilePath>src/key.c</FilePath></File>
           </Files>
         </Group>
         <Group>
           <GroupName>Drivers</GroupName>
           <Files>
-            <File><FileName>usart.c</FileName><FileType>1</FileType><FilePath>drivers/usart/usart.c</FilePath></File>
+            <File><FileName>usart.c</FileName><FileType>1</FileType><FilePath>src/usart.c</FilePath></File>
           </Files>
         </Group>
         <Group>
           <GroupName>CMSIS</GroupName>
           <Files>
-            <File><FileName>startup_stm32f40_41xxx.s</FileName><FileType>2</FileType><FilePath>libraries/cmsis/startup/startup_stm32f40_41xxx.s</FilePath></File>
-            <File><FileName>system_stm32f4xx.c</FileName><FileType>1</FileType><FilePath>libraries/cmsis/system/system_stm32f4xx.c</FilePath></File>
+            <File><FileName>startup_stm32f40_41xxx.s</FileName><FileType>2</FileType><FilePath>lib/cmsis/startup_stm32f40_41xxx.s</FilePath></File>
+            <File><FileName>system_stm32f4xx.c</FileName><FileType>1</FileType><FilePath>lib/cmsis/system_stm32f4xx.c</FilePath></File>
           </Files>
         </Group>
         <Group>
           <GroupName>StdPeriph</GroupName>
           <Files>
-            <File><FileName>misc.c</FileName><FileType>1</FileType><FilePath>libraries/stdperiph/src/misc.c</FilePath></File>
-            <File><FileName>stm32f4xx_gpio.c</FileName><FileType>1</FileType><FilePath>libraries/stdperiph/src/stm32f4xx_gpio.c</FilePath></File>
-            <File><FileName>stm32f4xx_rcc.c</FileName><FileType>1</FileType><FilePath>libraries/stdperiph/src/stm32f4xx_rcc.c</FilePath></File>
-            <File><FileName>stm32f4xx_usart.c</FileName><FileType>1</FileType><FilePath>libraries/stdperiph/src/stm32f4xx_usart.c</FilePath></File>
-            <File><FileName>stm32f4xx_dma.c</FileName><FileType>1</FileType><FilePath>libraries/stdperiph/src/stm32f4xx_dma.c</FilePath></File>
+            <File><FileName>misc.c</FileName><FileType>1</FileType><FilePath>lib/stdperiph/misc.c</FilePath></File>
+            <File><FileName>stm32f4xx_gpio.c</FileName><FileType>1</FileType><FilePath>lib/stdperiph/stm32f4xx_gpio.c</FilePath></File>
+            <File><FileName>stm32f4xx_rcc.c</FileName><FileType>1</FileType><FilePath>lib/stdperiph/stm32f4xx_rcc.c</FilePath></File>
+            <File><FileName>stm32f4xx_usart.c</FileName><FileType>1</FileType><FilePath>lib/stdperiph/stm32f4xx_usart.c</FilePath></File>
+            <File><FileName>stm32f4xx_dma.c</FileName><FileType>1</FileType><FilePath>lib/stdperiph/stm32f4xx_dma.c</FilePath></File>
           </Files>
         </Group>
       </Groups>

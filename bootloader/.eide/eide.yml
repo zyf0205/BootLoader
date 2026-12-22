@@ -10,52 +10,52 @@ virtualFolder:
   folders:
     - name: Core
       files:
-        - path: core/main.c
-        - path: core/stm32f4xx_it.c
+        - path: src/main.c
+        - path: src/stm32f4xx_it.c
       folders: []
     - name: Drivers
       files:
-        - path: drivers/usart/usart.c
-        - path: drivers/flash/flash.c
-        - path: drivers/crc32/crc32.c
+        - path: src/usart.c
+        - path: src/flash.c
+        - path: src/crc32.c
       folders: []
     - name: Crypto
       files:
-        - path: crypto/sha256.c
-        - path: crypto/rsa_verify.c
-        - path: crypto/fw_manifest.c
-        - path: crypto/boot_pubkey.c
+        - path: src/sha256.c
+        - path: src/rsa_verify.c
+        - path: src/fw_manifest.c
+        - path: src/boot_pubkey.c
       folders: []
     - name: Protocols
       files:
-        - path: protocols/ymodem/ymodem.c
-        - path: protocols/ymodem/crc16.c
+        - path: src/ymodem.c
+        - path: src/crc16.c
       folders: []
     - name: App
       files:
-        - path: app/boot.c
-        - path: app/boot_policy.c
-        - path: app/updater.c
+        - path: src/boot.c
+        - path: src/boot_policy.c
+        - path: src/updater.c
       folders: []
     - name: Modules
       files:
-        - path: modules/led/led.c
-        - path: modules/key/key.c
-        - path: modules/systick/systick.c
+        - path: src/led.c
+        - path: src/key.c
+        - path: src/systick.c
       folders: []
     - name: CMSIS
       files:
-        - path: libraries/cmsis/startup/startup_stm32f40_41xxx.s
-        - path: libraries/cmsis/system/system_stm32f4xx.c
+        - path: lib/cmsis/startup_stm32f40_41xxx.s
+        - path: lib/cmsis/system_stm32f4xx.c
       folders: []
     - name: StdPeriph
       files:
-        - path: libraries/stdperiph/src/misc.c
-        - path: libraries/stdperiph/src/stm32f4xx_gpio.c
-        - path: libraries/stdperiph/src/stm32f4xx_rcc.c
-        - path: libraries/stdperiph/src/stm32f4xx_usart.c
-        - path: libraries/stdperiph/src/stm32f4xx_flash.c
-        - path: libraries/stdperiph/src/stm32f4xx_dma.c
+        - path: lib/stdperiph/misc.c
+        - path: lib/stdperiph/stm32f4xx_gpio.c
+        - path: lib/stdperiph/stm32f4xx_rcc.c
+        - path: lib/stdperiph/stm32f4xx_usart.c
+        - path: lib/stdperiph/stm32f4xx_flash.c
+        - path: lib/stdperiph/stm32f4xx_dma.c
       folders: []
 dependenceList: []
 outDir: build
@@ -68,24 +68,9 @@ targets:
         - STM32F411xE
         - USE_STDPERIPH_DRIVER
       incList:
-        - core
-        - config
-        - drivers/usart
-        - drivers/flash
-        - drivers/crc32
-        - crypto
-        - protocols/ymodem
-        - app
-        - modules/board
-        - modules/led
-        - modules/key
-        - modules/systick
-        - modules/bootapi
-        - libraries/cmsis/inc
-        - libraries/cmsis/system
-        - libraries/stdperiph/inc
-        - .cmsis/include
-        - RTE/_bootloader
+        - include
+        - lib/cmsis
+        - lib/stdperiph
       libList: []
     excludeList: []
     settings:

@@ -37,6 +37,10 @@ build/
 DebugConfig/
 JLinkSettings.ini
 
+# ---- Python 缓存 ----
+__pycache__/
+*.pyc
+
 # ---- 编辑器/系统 ----
 .vscode/settings.json
 Thumbs.db

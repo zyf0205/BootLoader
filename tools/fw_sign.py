@@ -298,8 +298,8 @@ def build_parser():
     p.add_argument("--e", type=int, default=65537)
     p.add_argument("--private", default=os.path.join(REPO_ROOT, "keys", "dev_private.json"))
     p.add_argument("--public", default=os.path.join(REPO_ROOT, "keys", "dev_public.json"))
-    p.add_argument("--out-c", default=os.path.join(REPO_ROOT, "bootloader", "crypto", "boot_pubkey.c"))
-    p.add_argument("--out-h", default=os.path.join(REPO_ROOT, "bootloader", "crypto", "boot_pubkey.h"))
+    p.add_argument("--out-c", default=os.path.join(REPO_ROOT, "bootloader", "src", "boot_pubkey.c"))
+    p.add_argument("--out-h", default=os.path.join(REPO_ROOT, "bootloader", "include", "boot_pubkey.h"))
     p.set_defaults(func=cmd_keygen)
 
     p = sub.add_parser("sign", help="打包并签名 App.bin")
