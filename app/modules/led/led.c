@@ -58,7 +58,7 @@ void Led_Toggle(void)
 }
 
 /* 每 1ms 由定时中断调用一次, 按当前状态维持闪烁节奏:
- * 慢闪每 500ms 翻转一次 (周期 1s = 1Hz), 快闪每 100ms (5Hz) */
+ * 慢闪每 250ms 翻转一次 (周期 0.5s = 2Hz), 快闪每 100ms (5Hz) */
 void Led_Tick(void)
 {
     s_tick++;
@@ -66,7 +66,7 @@ void Led_Tick(void)
     switch (s_state)
     {
     case LED_BLINK_SLOW:
-        if ((s_tick % 500) == 0)
+        if ((s_tick % 250) == 0)
             Led_Toggle();
         break;
 

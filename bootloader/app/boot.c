@@ -1,6 +1,7 @@
 #include "boot.h"
 #include "boot_api.h"
 #include "flash_config.h"
+#include "flash.h"
 #include "usart.h"
 #include "key.h"
 #include "board.h"
@@ -13,7 +14,7 @@
  * 跨复位状态全部存放在 RTC 备份域寄存器 (VBAT 供电, 软件复位不清零):
  *   BKP1R/BKP2R - APP 升级请求魔数 + 反码
  *   BKP3R       - 升级完成后的受控复位标志 (仅跳过一次按键检测)
- *   BKP4R       - 连续 HardFault 复位计数 (BL 自身 + APP 经 boot_api 上报)
+ *   BKP4R       - 连续内核异常复位计数 (BL 自身 + APP 经 boot_api 上报)
  * 写备份域前需开 PWR 时钟并置 DBP 解除写保护, 下同。
  * ================================================================== */
 
@@ -145,7 +146,7 @@ void Boot_JumpToApp(void)
     ((void (*)(void))reset)();
 }
 
-/* 查询连续 HardFault 复位次数 (不清零, 供 main 判断是否停在升级模式) */
+/* 查询连续内核异常复位次数 (不清零, 供 main 判断是否回滚或停在升级模式) */
 uint32_t Boot_PeekFaultResets(void)
 {
     uint32_t count;
@@ -159,7 +160,7 @@ uint32_t Boot_PeekFaultResets(void)
     return count;
 }
 
-/* BL 侧 HardFault 处理器调用: 计数 +1 (封顶 0xFFFF, 防溢出) 后立即复位。
+/* BL 侧内核异常处理器调用: 计数 +1 (封顶 0xFFFF, 防溢出) 后立即复位。
  * APP 侧经 boot_api.h 的 Boot_ReportFaultReset() 写同一计数器, 两者
  * 上限一致; 判定统一用 >= BOOT_FAULT_LIMIT */
 void Boot_RecordFaultReset(void)
@@ -184,4 +185,44 @@ void Boot_ClearFaultResets(void)
     RTC->BKP4R = 0;
 
     PWR->CR &= ~PWR_CR_DBP;
+}
+
+/* 回滚前先把 Fault 计数置为闩锁值: 升级失败触发的回滚 (计数可能
+ * 还是 0) 若在恢复中途断电, 下次启动仍会因计数到上限且备份有效而
+ * 重新执行恢复, 直到恢复完成并由 Boot_ClearFaultResets 清零 */
+static void Boot_LatchFaultResets(void)
+{
+    RCC->APB1ENR |= RCC_APB1ENR_PWREN;
+    PWR->CR |= PWR_CR_DBP;
+
+    RTC->BKP4R = BOOT_FAULT_LIMIT;
+
+    PWR->CR &= ~PWR_CR_DBP;
+}
+
+/* 回滚: 备份区恢复旧固件并提交元数据。成功后严格按以下顺序收尾:
+ *   1. 清零 Fault 计数 (若此时断电, 下次启动因计数仍高会重做恢复,
+ *      备份仍在, 幂等)
+ *   2. 失效备份元数据 (必须在清计数之后: 若先失效备份再断电, 会落
+ *      入"计数高、备份无"的恢复模式闩锁, 而恢复后的 APP 实际有效)
+ *   3. 系统复位, 从干净状态启动恢复后的 APP */
+uint8_t Boot_RestoreBackupAndReset(void)
+{
+    if (!Flash_IsBackupValid())
+        return 0;
+
+    Boot_LatchFaultResets();
+
+    if (Flash_RestoreBackup() != FLASH_OK)
+        return 0;
+
+    Boot_ClearFaultResets();
+    (void)Flash_InvalidateBackupMeta();
+
+    __DSB();
+    NVIC_SystemReset();
+
+    while (1)
+    {
+    }
 }

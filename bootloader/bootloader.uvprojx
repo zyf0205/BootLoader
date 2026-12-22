@@ -37,7 +37,7 @@
           <bCustSvd>0</bCustSvd>
           <UseEnv>0</UseEnv>
           <BinPath></BinPath>
-          <IncludePath>./core;./config;./drivers/usart;./drivers/flash;./drivers/crc32;./protocols/ymodem;./app;./modules/board;./modules/led;./modules/key;./modules/systick;./modules/bootapi;./libraries/cmsis/inc;./libraries/cmsis/system;./libraries/stdperiph/inc</IncludePath>
+          <IncludePath>./core;./config;./drivers/usart;./drivers/flash;./drivers/crc32;./crypto;./protocols/ymodem;./app;./modules/board;./modules/led;./modules/key;./modules/systick;./modules/bootapi;./libraries/cmsis/inc;./libraries/cmsis/system;./libraries/stdperiph/inc</IncludePath>
           <LibPath></LibPath>
           <RegisterFilePath></RegisterFilePath>
           <DBRegisterFilePath></DBRegisterFilePath>
@@ -313,7 +313,7 @@
           </ArmAdsMisc>
           <Cads>
             <interw>1</interw>
-            <Optim>1</Optim>
+            <Optim>3</Optim>
             <oTime>0</oTime>
             <SplitLS>0</SplitLS>
             <OneElfS>1</OneElfS>
@@ -339,7 +339,7 @@
               <MiscControls></MiscControls>
               <Define>STM32F411xE,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>./core;./config;./drivers/usart;./drivers/flash;./drivers/crc32;./protocols/ymodem;./app;./modules/board;./modules/led;./modules/key;./modules/systick;./modules/bootapi;./libraries/cmsis/inc;./libraries/cmsis/system;./libraries/stdperiph/inc</IncludePath>
+              <IncludePath>./core;./config;./drivers/usart;./drivers/flash;./drivers/crc32;./crypto;./protocols/ymodem;./app;./modules/board;./modules/led;./modules/key;./modules/systick;./modules/bootapi;./libraries/cmsis/inc;./libraries/cmsis/system;./libraries/stdperiph/inc</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -357,7 +357,7 @@
               <MiscControls></MiscControls>
               <Define></Define>
               <Undefine></Undefine>
-              <IncludePath>./core;./config;./drivers/usart;./drivers/flash;./drivers/crc32;./protocols/ymodem;./app;./modules/board;./modules/led;./modules/key;./modules/systick;./modules/bootapi;./libraries/cmsis/inc;./libraries/cmsis/system;./libraries/stdperiph/inc</IncludePath>
+              <IncludePath>./core;./config;./drivers/usart;./drivers/flash;./drivers/crc32;./crypto;./protocols/ymodem;./app;./modules/board;./modules/led;./modules/key;./modules/systick;./modules/bootapi;./libraries/cmsis/inc;./libraries/cmsis/system;./libraries/stdperiph/inc</IncludePath>
             </VariousControls>
           </Aads>
           <LDads>
@@ -393,6 +393,15 @@
             <File><FileName>usart.c</FileName><FileType>1</FileType><FilePath>drivers/usart/usart.c</FilePath></File>
             <File><FileName>flash.c</FileName><FileType>1</FileType><FilePath>drivers/flash/flash.c</FilePath></File>
             <File><FileName>crc32.c</FileName><FileType>1</FileType><FilePath>drivers/crc32/crc32.c</FilePath></File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>Crypto</GroupName>
+          <Files>
+            <File><FileName>sha256.c</FileName><FileType>1</FileType><FilePath>crypto/sha256.c</FilePath></File>
+            <File><FileName>rsa_verify.c</FileName><FileType>1</FileType><FilePath>crypto/rsa_verify.c</FilePath></File>
+            <File><FileName>fw_manifest.c</FileName><FileType>1</FileType><FilePath>crypto/fw_manifest.c</FilePath></File>
+            <File><FileName>boot_pubkey.c</FileName><FileType>1</FileType><FilePath>crypto/boot_pubkey.c</FilePath></File>
           </Files>
         </Group>
         <Group>

@@ -19,6 +19,10 @@ virtualFolder:
         - path: modules/systick/systick.c
         - path: modules/key/key.c
       folders: []
+    - name: Drivers
+      files:
+        - path: drivers/usart/usart.c
+      folders: []
     - name: CMSIS
       files:
         - path: libraries/cmsis/startup/startup_stm32f40_41xxx.s
@@ -29,6 +33,8 @@ virtualFolder:
         - path: libraries/stdperiph/src/misc.c
         - path: libraries/stdperiph/src/stm32f4xx_gpio.c
         - path: libraries/stdperiph/src/stm32f4xx_rcc.c
+        - path: libraries/stdperiph/src/stm32f4xx_usart.c
+        - path: libraries/stdperiph/src/stm32f4xx_dma.c
       folders: []
 dependenceList: []
 outDir: build
@@ -48,6 +54,7 @@ targets:
         - modules/systick
         - modules/key
         - modules/bootapi
+        - drivers/usart
         - libraries/cmsis/inc
         - libraries/cmsis/system
         - libraries/stdperiph/inc
@@ -87,7 +94,7 @@ targets:
             $outputTaskExcludes:
               - .bin
             output-format: elf
-            ro-base: "0x08004000"
+            ro-base: "0x08008000"
             rw-base: "0x20000000"
             xo-base: ""
         scatterFilePath: ""
@@ -154,8 +161,8 @@ targets:
               isChecked: true
               isStartup: true
               mem:
-                size: "0x0003C000"
-                startAddr: "0x08004000"
+                size: "0x00038000"
+                startAddr: "0x08008000"
               tag: IROM
             - id: 2
               isChecked: false
@@ -176,7 +183,7 @@ targets:
         proType: 1
         speed: 8000
       STLink:
-        address: "0x08004000"
+        address: "0x08008000"
         bin: ""
         elFile: None
         optionBytes: .eide/app.st.option.bytes.ini

@@ -1,34 +1,51 @@
 #include "flash.h"
 #include "crc32.h"
+#include "sha256.h"
+#include "fw_manifest.h"
 #include <string.h>
+#include <stddef.h>
 
-/* APP 区扇区列表 */
-static const uint32_t s_app_sectors[] = {
+/* 元数据扇区 (Sector 1, 16KB) */
+static const uint32_t s_meta_sectors[] = {
     FLASH_Sector_1,
+};
+
+/* APP 区扇区列表 (Sector 2-5, 224KB) */
+static const uint32_t s_app_sectors[] = {
     FLASH_Sector_2,
     FLASH_Sector_3,
     FLASH_Sector_4,
     FLASH_Sector_5,
 };
 
-/* 初始化依赖的外设: 目前只有 CRC 计算单元 (供固件校验使用) */
+/* 备份区扇区列表 (Sector 6-7, 256KB) */
+static const uint32_t s_backup_sectors[] = {
+    FLASH_Sector_6,
+    FLASH_Sector_7,
+};
+
+#define FLASH_CLEAR_FLAGS (FLASH_FLAG_EOP | FLASH_FLAG_OPERR | \
+                           FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR | \
+                           FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR)
+
+/* ======================== 内部辅助 ======================== */
+
+/* 初始化依赖的外设: 硬件 CRC 单元 (元数据自校验) */
 void Flash_Init(void)
 {
     Crc32_Init();
 }
 
-/* ---- 擦除 APP 区 ---- */
-flash_err_t Flash_EraseApp(void)
+static flash_err_t Flash_EraseSectors(const uint32_t *sectors, uint32_t count)
 {
+    uint32_t i;
+
     FLASH_Unlock();
+    FLASH_ClearFlag(FLASH_CLEAR_FLAGS);
 
-    FLASH_ClearFlag(FLASH_FLAG_EOP | FLASH_FLAG_OPERR |
-                    FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-                    FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
-
-    for (uint32_t i = 0; i < sizeof(s_app_sectors) / sizeof(s_app_sectors[0]); i++)
+    for (i = 0; i < count; i++)
     {
-        if (FLASH_EraseSector(s_app_sectors[i], VoltageRange_3) != FLASH_COMPLETE)
+        if (FLASH_EraseSector(sectors[i], VoltageRange_3) != FLASH_COMPLETE)
         {
             FLASH_Lock();
             return FLASH_ERR_ERASE;
@@ -39,41 +56,26 @@ flash_err_t Flash_EraseApp(void)
     return FLASH_OK;
 }
 
-/* ---- 擦除元数据区 (Sector 6) ---- */
-static flash_err_t Flash_EraseMeta(void)
-{
-    FLASH_Unlock();
-
-    FLASH_ClearFlag(FLASH_FLAG_EOP | FLASH_FLAG_OPERR |
-                    FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-                    FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
-
-    FLASH_Status status = FLASH_EraseSector(META_SECTOR, VoltageRange_3);
-
-    FLASH_Lock();
-    return (status == FLASH_COMPLETE) ? FLASH_OK : FLASH_ERR_ERASE;
-}
-
-/* ---- 写数据 + 回读验证 ---- */
-flash_err_t Flash_Write(uint32_t addr, const uint8_t *buf, uint32_t len)
+/* 按字编程并回读验证 (调用方保证地址范围与 4 字节对齐) */
+static flash_err_t Flash_WriteRaw(uint32_t addr, const uint8_t *buf, uint32_t len)
 {
     uint32_t i;
 
     if (buf == NULL || len == 0)
         return FLASH_ERR_PARAM;
-
-    /* 边界检查: 防止写穿到 Bootloader 或越出 APP 区 */
-    if (addr < APP_ADDR || (addr + len) > APP_END_ADDR)
+    if ((addr & 3u) != 0)
         return FLASH_ERR_PARAM;
 
     FLASH_Unlock();
+    FLASH_ClearFlag(FLASH_CLEAR_FLAGS);
 
     /* 逐字写入 (不足 4 字节的尾部用 0xFF 补齐, 与擦除态一致) */
     for (i = 0; i < len; i += 4)
     {
-        uint32_t word = 0xFFFFFFFF;
+        uint32_t word = 0xFFFFFFFFu;
+        uint32_t j;
 
-        for (uint32_t j = 0; j < 4 && (i + j) < len; j++)
+        for (j = 0; j < 4 && (i + j) < len; j++)
         {
             word &= ~(0xFFu << (j * 8));
             word |= (uint32_t)buf[i + j] << (j * 8);
@@ -92,100 +94,79 @@ flash_err_t Flash_Write(uint32_t addr, const uint8_t *buf, uint32_t len)
     for (i = 0; i < len; i++)
     {
         if (*(volatile uint8_t *)(addr + i) != buf[i])
-        {
             return FLASH_ERR_VERIFY;
-        }
     }
 
     return FLASH_OK;
 }
 
-/* ---- APP 有效性检查 ---- */
-uint8_t Flash_IsAppValid(void)
+/* 区域间按字拷贝 + 回读验证 (源/目标地址 4 字节对齐) */
+static flash_err_t Flash_CopyRegion(uint32_t dst_addr, uint32_t src_addr, uint32_t size)
 {
-    fw_meta_t meta;
-    uint32_t  msp;
-    uint32_t  reset;
+    uint32_t i;
 
-    /* 1. 元数据必须有效 */
-    if (!Flash_LoadMeta(&meta))
-        return 0;
-
-    if (meta.size == 0 || meta.size > APP_SIZE)
-        return 0;
-
-    /* 2. MSP 必须指向 SRAM */
-    msp = *(volatile uint32_t *)APP_ADDR;
-    if (msp < SRAM_BASE_ADDR || msp > (SRAM_BASE_ADDR + SRAM_SIZE))
-        return 0;
-
-    /* 3. Reset 向量必须指向 APP 区 (Thumb 指令, 最低位为 1) */
-    reset = *(volatile uint32_t *)(APP_ADDR + 4);
-    if (reset < APP_ADDR || reset >= APP_END_ADDR || (reset & 1) == 0)
-        return 0;
-
-    /* 4. 启动前对照元数据校验完整固件 */
-    if (Flash_CalcAppCrc32(meta.size) != meta.crc32)
-        return 0;
-
-    return 1;
-}
-
-/* ---- 计算 APP 区 CRC32 ---- */
-uint32_t Flash_CalcAppCrc32(uint32_t size)
-{
-    if (size == 0 || size > APP_SIZE)
-        return 0;
-
-    Crc32_Reset();
-
-    const uint32_t *p = (const uint32_t *)APP_ADDR;
-    uint32_t word_cnt = size / 4;
-
-    for (uint32_t i = 0; i < word_cnt; i++)
-    {
-        Crc32_Accumulate(p[i]);
-    }
-
-    /* 尾部不足 4 字节: 高位补 0xFF */
-    uint32_t remain = size % 4;
-    if (remain > 0)
-    {
-        uint32_t last_word = 0xFFFFFFFF;
-        const uint8_t *pb = (const uint8_t *)(APP_ADDR + word_cnt * 4);
-        for (uint32_t j = 0; j < remain; j++)
-        {
-            last_word &= ~(0xFFu << (j * 8));
-            last_word |= (uint32_t)pb[j] << (j * 8);
-        }
-        Crc32_Accumulate(last_word);
-    }
-
-    return Crc32_Result();
-}
-
-/* ---- 使旧固件元数据失效 (擦除 APP 前调用) ---- */
-flash_err_t Flash_InvalidateMeta(void)
-{
-    const fw_meta_t *stored = (const fw_meta_t *)META_ADDR;
-    FLASH_Status status;
-
-    if (stored->magic != META_MAGIC)
-        return FLASH_OK;
+    if (size == 0 || (dst_addr & 3u) != 0 || (src_addr & 3u) != 0)
+        return FLASH_ERR_PARAM;
 
     FLASH_Unlock();
-    FLASH_ClearFlag(FLASH_FLAG_EOP | FLASH_FLAG_OPERR |
-                    FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-                    FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
-    status = FLASH_ProgramWord(META_ADDR, 0);
+    FLASH_ClearFlag(FLASH_CLEAR_FLAGS);
+
+    for (i = 0; i < size; i += 4)
+    {
+        uint32_t word = 0xFFFFFFFFu;
+        uint32_t j;
+
+        for (j = 0; j < 4 && (i + j) < size; j++)
+        {
+            word &= ~(0xFFu << (j * 8));
+            word |= (uint32_t)(*(volatile uint8_t *)(src_addr + i + j)) << (j * 8);
+        }
+
+        if (FLASH_ProgramWord(dst_addr + i, word) != FLASH_COMPLETE)
+        {
+            FLASH_Lock();
+            return FLASH_ERR_WRITE;
+        }
+    }
+
     FLASH_Lock();
 
-    if (status != FLASH_COMPLETE || *(volatile uint32_t *)META_ADDR != 0)
-        return FLASH_ERR_WRITE;
+    for (i = 0; i < size; i++)
+    {
+        if (*(volatile uint8_t *)(dst_addr + i) !=
+            *(volatile uint8_t *)(src_addr + i))
+            return FLASH_ERR_VERIFY;
+    }
+
     return FLASH_OK;
 }
 
-/* ---- 元数据自身 CRC32 (覆盖除 meta_crc32 外的全部字段) ---- */
+/* 计算指定区域 SHA-256 摘要 (从 Flash 分块读入) */
+void Flash_CalcRegionSha256(uint32_t addr, uint32_t size, uint8_t digest[32])
+{
+    sha256_ctx_t ctx;
+    uint8_t buf[64];
+    uint32_t off = 0;
+
+    Sha256_Init(&ctx);
+    while (off < size)
+    {
+        uint32_t chunk = size - off;
+        if (chunk > sizeof(buf))
+            chunk = sizeof(buf);
+        memcpy(buf, (const void *)(uintptr_t)(addr + off), chunk);
+        Sha256_Update(&ctx, buf, chunk);
+        off += chunk;
+    }
+    Sha256_Final(&ctx, digest);
+}
+
+void Flash_CalcAppSha256(uint32_t size, uint8_t digest[32])
+{
+    Flash_CalcRegionSha256(APP_ADDR, size, digest);
+}
+
+/* 元数据记录自身 CRC32 (覆盖除 meta_crc32 外的全部字段) */
 static uint32_t Meta_ComputeCrc(const fw_meta_t *meta)
 {
     const uint32_t *p = (const uint32_t *)meta;
@@ -197,36 +178,50 @@ static uint32_t Meta_ComputeCrc(const fw_meta_t *meta)
     return Crc32_Result();
 }
 
-/* ---- 保存元数据: 内容先写, magic 最后提交 ---- */
-flash_err_t Flash_SaveMeta(const fw_meta_t *meta)
+/* 从指定地址读取并校验元数据记录 */
+static uint8_t LoadMetaFrom(uint32_t addr, fw_meta_t *meta)
+{
+    const fw_meta_t *stored;
+
+    if (meta == NULL)
+        return 0;
+
+    stored = (const fw_meta_t *)addr;
+
+    if (stored->manifest.magic != FW_MANIFEST_MAGIC)
+        return 0;
+
+    if (stored->meta_crc32 != Meta_ComputeCrc(stored))
+        return 0;
+
+    memcpy(meta, stored, sizeof(fw_meta_t));
+    return 1;
+}
+
+/* 把已擦除扇区内的元数据记录按字写入, magic 最后提交 */
+static flash_err_t WriteMetaRecord(uint32_t addr, const fw_meta_t *meta)
 {
     fw_meta_t committed;
     const uint32_t *p;
     uint32_t i;
 
-    if (meta == NULL)
-        return FLASH_ERR_PARAM;
-
-    if (Flash_EraseMeta() != FLASH_OK)
-        return FLASH_ERR_ERASE;
-
-    /* 提交前计算记录自身 CRC, 加载时可发现字段位翻转 */
     committed = *meta;
     committed.meta_crc32 = Meta_ComputeCrc(&committed);
+    p = (const uint32_t *)&committed;
 
     FLASH_Unlock();
+    FLASH_ClearFlag(FLASH_CLEAR_FLAGS);
 
-    p = (const uint32_t *)&committed;
     for (i = 1; i < sizeof(fw_meta_t) / 4; i++)
     {
-        if (FLASH_ProgramWord(META_ADDR + i * 4, p[i]) != FLASH_COMPLETE)
+        if (FLASH_ProgramWord(addr + i * 4, p[i]) != FLASH_COMPLETE)
         {
             FLASH_Lock();
             return FLASH_ERR_WRITE;
         }
     }
 
-    if (FLASH_ProgramWord(META_ADDR, p[0]) != FLASH_COMPLETE)
+    if (FLASH_ProgramWord(addr, p[0]) != FLASH_COMPLETE)
     {
         FLASH_Lock();
         return FLASH_ERR_WRITE;
@@ -234,31 +229,206 @@ flash_err_t Flash_SaveMeta(const fw_meta_t *meta)
 
     FLASH_Lock();
 
-    if (memcmp((const void *)META_ADDR, &committed, sizeof(fw_meta_t)) != 0)
+    if (memcmp((const void *)addr, &committed, sizeof(fw_meta_t)) != 0)
         return FLASH_ERR_VERIFY;
     return FLASH_OK;
 }
 
-/* ---- 读取元数据 ---- */
+/* 校验镜像向量表与内容摘要:
+ *   storage_addr - 镜像实际存放地址 (APP 或 Backup)
+ *   vector_base  - 镜像按链接地址应处的基址 (备份目标是 APP 区) */
+static uint8_t CheckImageAt(uint32_t storage_addr, uint32_t vector_base,
+                            const fw_meta_t *meta)
+{
+    uint32_t msp;
+    uint32_t reset;
+    uint8_t digest[32];
+
+    msp   = *(volatile uint32_t *)(vector_base);
+    reset = *(volatile uint32_t *)(vector_base + 4);
+
+    if (msp < SRAM_BASE_ADDR || msp > (SRAM_BASE_ADDR + SRAM_SIZE))
+        return 0;
+    if (reset < vector_base || reset >= (vector_base + meta->manifest.size) ||
+        (reset & 1) == 0)
+        return 0;
+
+    Flash_CalcRegionSha256(storage_addr, meta->manifest.size, digest);
+    return (memcmp(digest, meta->manifest.sha256, 32) == 0) ? 1 : 0;
+}
+
+/* 元数据签名与镜像内容联合校验 */
+static uint8_t ValidateMetaWithImage(const fw_meta_t *meta,
+                                     uint32_t storage_addr,
+                                     uint32_t vector_base)
+{
+    if (!FwManifest_IsValid(&meta->manifest, APP_SIZE))
+        return 0;
+    if (!FwManifest_VerifySignature(&meta->manifest, meta->signature))
+        return 0;
+    return CheckImageAt(storage_addr, vector_base, meta);
+}
+
+/* ======================== APP 区操作 ======================== */
+
+flash_err_t Flash_EraseApp(void)
+{
+    return Flash_EraseSectors(s_app_sectors,
+                              sizeof(s_app_sectors) / sizeof(s_app_sectors[0]));
+}
+
+flash_err_t Flash_Write(uint32_t addr, const uint8_t *buf, uint32_t len)
+{
+    if (buf == NULL || len == 0)
+        return FLASH_ERR_PARAM;
+
+    /* 边界检查: 防止写穿到其他分区 */
+    if (addr < APP_ADDR || addr > APP_END_ADDR ||
+        len > (APP_END_ADDR - addr))
+        return FLASH_ERR_PARAM;
+
+    return Flash_WriteRaw(addr, buf, len);
+}
+
+uint8_t Flash_IsAppValid(void)
+{
+    fw_meta_t meta;
+
+    if (!Flash_LoadMeta(&meta))
+        return 0;
+    return ValidateMetaWithImage(&meta, APP_ADDR, APP_ADDR);
+}
+
+/* ======================== 元数据操作 ======================== */
+
+flash_err_t Flash_InvalidateMeta(void)
+{
+    const fw_meta_t *stored = (const fw_meta_t *)META_ADDR;
+    FLASH_Status status;
+
+    if (stored->manifest.magic != FW_MANIFEST_MAGIC)
+        return FLASH_OK;
+
+    FLASH_Unlock();
+    FLASH_ClearFlag(FLASH_CLEAR_FLAGS);
+    status = FLASH_ProgramWord(META_ADDR, 0);
+    FLASH_Lock();
+
+    if (status != FLASH_COMPLETE || *(volatile uint32_t *)META_ADDR != 0)
+        return FLASH_ERR_WRITE;
+    return FLASH_OK;
+}
+
+flash_err_t Flash_SaveMeta(const fw_meta_t *meta)
+{
+    flash_err_t err;
+
+    if (meta == NULL || !FwManifest_IsValid(&meta->manifest, APP_SIZE))
+        return FLASH_ERR_PARAM;
+
+    err = Flash_EraseSectors(s_meta_sectors,
+                             sizeof(s_meta_sectors) / sizeof(s_meta_sectors[0]));
+    if (err != FLASH_OK)
+        return err;
+
+    return WriteMetaRecord(META_ADDR, meta);
+}
+
 uint8_t Flash_LoadMeta(fw_meta_t *meta)
 {
-    const fw_meta_t *stored;
+    return LoadMetaFrom(META_ADDR, meta);
+}
 
-    if (meta == NULL)
+/* ======================== 备份区操作 ======================== */
+
+flash_err_t Flash_InvalidateBackupMeta(void)
+{
+    const fw_meta_t *stored = (const fw_meta_t *)BACKUP_META_ADDR;
+    FLASH_Status status;
+
+    if (stored->manifest.magic != FW_MANIFEST_MAGIC)
+        return FLASH_OK;
+
+    FLASH_Unlock();
+    FLASH_ClearFlag(FLASH_CLEAR_FLAGS);
+    status = FLASH_ProgramWord(BACKUP_META_ADDR, 0);
+    FLASH_Lock();
+
+    if (status != FLASH_COMPLETE ||
+        *(volatile uint32_t *)BACKUP_META_ADDR != 0)
+        return FLASH_ERR_WRITE;
+    return FLASH_OK;
+}
+
+flash_err_t Flash_CreateBackup(void)
+{
+    fw_meta_t meta;
+    uint8_t digest[32];
+    flash_err_t err;
+
+    /* 前提: 当前 APP 完好 (元数据 + 签名 + 向量表 + 摘要) */
+    if (!Flash_IsAppValid() || !Flash_LoadMeta(&meta))
+        return FLASH_ERR_VERIFY;
+
+    /* 先失效旧备份元数据, 防止备份擦写中途断电后留下指向损坏
+     * 镜像的有效元数据 */
+    err = Flash_InvalidateBackupMeta();
+    if (err != FLASH_OK)
+        return err;
+
+    err = Flash_EraseSectors(s_backup_sectors,
+                             sizeof(s_backup_sectors) / sizeof(s_backup_sectors[0]));
+    if (err != FLASH_OK)
+        return err;
+
+    err = Flash_CopyRegion(BACKUP_ADDR, APP_ADDR, meta.manifest.size);
+    if (err != FLASH_OK)
+        return err;
+
+    Flash_CalcRegionSha256(BACKUP_ADDR, meta.manifest.size, digest);
+    if (memcmp(digest, meta.manifest.sha256, 32) != 0)
+        return FLASH_ERR_VERIFY;
+
+    /* 备份元数据写入已擦除的 Sector 7 尾部, magic 最后提交 */
+    return WriteMetaRecord(BACKUP_META_ADDR, &meta);
+}
+
+uint8_t Flash_IsBackupValid(void)
+{
+    fw_meta_t meta;
+
+    if (!LoadMetaFrom(BACKUP_META_ADDR, &meta))
         return 0;
+    /* 备份镜像按 APP 地址链接, 恢复后运行于 APP 区, 向量表按 APP 基址校验 */
+    return ValidateMetaWithImage(&meta, BACKUP_ADDR, APP_ADDR);
+}
 
-    stored = (const fw_meta_t *)META_ADDR;
+flash_err_t Flash_RestoreBackup(void)
+{
+    fw_meta_t meta;
+    uint8_t digest[32];
+    flash_err_t err;
 
-    if (stored->magic != META_MAGIC)
-        return 0;
+    if (!Flash_IsBackupValid() || !LoadMetaFrom(BACKUP_META_ADDR, &meta))
+        return FLASH_ERR_VERIFY;
 
-    /* 记录自身 CRC 校验, 拦截 size/version 等字段的位翻转。
-     * meta_crc32 为擦除态 (0xFFFFFFFF) 视为旧 16B 格式记录:
-     * 按原字段内容继续使用, 下次 SaveMeta 起写入带 CRC 的新格式 */
-    if (stored->meta_crc32 != 0xFFFFFFFFu &&
-        stored->meta_crc32 != Meta_ComputeCrc(stored))
-        return 0;
+    /* 先失效当前元数据, 避免恢复中途断电后运行半成品 */
+    err = Flash_InvalidateMeta();
+    if (err != FLASH_OK)
+        return err;
 
-    memcpy(meta, stored, sizeof(fw_meta_t));
-    return 1;
+    err = Flash_EraseApp();
+    if (err != FLASH_OK)
+        return err;
+
+    err = Flash_CopyRegion(APP_ADDR, BACKUP_ADDR, meta.manifest.size);
+    if (err != FLASH_OK)
+        return err;
+
+    Flash_CalcRegionSha256(APP_ADDR, meta.manifest.size, digest);
+    if (memcmp(digest, meta.manifest.sha256, 32) != 0)
+        return FLASH_ERR_VERIFY;
+
+    /* 写回当前元数据 (复用备份元数据中的签名清单与签名) */
+    return Flash_SaveMeta(&meta);
 }

@@ -61,7 +61,7 @@ void ymodem_init(const ymodem_callbacks_t *cb);
 /* 开始等待传输 (发送 'C') */
 void ymodem_start(void);
 
-/* 停止接收, 回到 IDLE (Boot 窗口超时使用) */
+/* 停止接收, 回到 IDLE (重启会话前调用) */
 void ymodem_stop(void);
 
 /* 喂入一个接收字节 */

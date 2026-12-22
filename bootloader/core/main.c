@@ -18,7 +18,7 @@
  * 启动流程:
  *   1. 硬件初始化 (SysTick/LED/按键/Flash/串口)
  *   2. 启动决策: APP 升级请求 > 按键 > APP 有效性 (+ HardFault
- *      复位循环保护), 详见 boot_policy.c
+ *      复位循环保护); 异常循环达到上限且存在有效备份时自动回滚
  *   3. 决定跳 APP 则校验后跳转; 否则进入 YMODEM 升级主循环,
  *      升级成功自动复位进 APP
  * ================================================================== */
@@ -54,6 +54,7 @@ static void PrintBanner(void)
     printf("\r\n============================================\r\n");
     printf("  STM32F411 Bootloader v%s\r\n", BL_VERSION_STR);
     printf("  Protocol : YMODEM (CRC16, SOH/STX)\r\n");
+    printf("  Security : SHA-256 + RSA-2048 signature\r\n");
     printf("============================================\r\n");
 }
 
@@ -65,6 +66,7 @@ int main(void)
     uint8_t key_held;
     uint8_t app_valid;
     uint32_t fault_resets;
+    fw_meta_t meta;
 
     /* ---- 1. 硬件初始化 ---- */
     Systick_Init();
@@ -77,25 +79,43 @@ int main(void)
     PrintBanner();
 
     /* ---- 2. 确定性启动决策 ---- */
-    fault_resets = Boot_PeekFaultResets();
+    fault_resets  = Boot_PeekFaultResets();
     post_update   = Boot_TakePostUpdate();
     app_requested = Boot_TakeAppRequest();
     key_held      = (app_requested || post_update) ? 0 : Boot_IsUpdateKeyHeld();
     app_valid     = (app_requested || key_held) ? 0 : Flash_IsAppValid();
     reason        = BootPolicy_Select(app_requested, key_held, app_valid);
 
-    /* HardFault 复位循环保护: 连续多次异常复位后不再自动跳 APP,
-     * 停在升级模式等待修复 (升级入口本身即逃生通道) */
+    /* 连续异常复位保护:
+     *   - 用户明确请求升级 (APP 请求 / 按住按键) 时优先进入升级模式
+     *   - 否则若存在有效备份, 自动回滚到旧固件 (Boot_RestoreBackupAndReset
+     *     成功后复位, 不返回)
+     *   - 无备份则停在升级模式等待修复 (升级入口本身即逃生通道) */
     if (fault_resets >= BOOT_FAULT_LIMIT)
     {
-        printf("\r\nWarning: %lu HardFault resets detected, stay in recovery.\r\n",
-               (unsigned long)fault_resets);
-        reason = BOOT_REASON_INVALID_APP;
+        if (reason == BOOT_REASON_APP_REQUEST || reason == BOOT_REASON_KEY)
+        {
+            printf("\r\nUpdate requested with %lu fault resets, skipping rollback.\r\n",
+                   (unsigned long)fault_resets);
+        }
+        else
+        {
+            printf("\r\nWarning: %lu consecutive fault resets detected.\r\n",
+                   (unsigned long)fault_resets);
+            printf("Restoring backup firmware...\r\n");
+            (void)Boot_RestoreBackupAndReset();   /* 成功不返回 */
+            printf("Error: no valid backup to restore, staying in recovery.\r\n");
+            reason = BOOT_REASON_INVALID_APP;
+        }
     }
 
     if (reason == BOOT_REASON_NORMAL)
     {
-        printf("\r\nAPP verified. Jumping...\r\n");
+        if (Flash_LoadMeta(&meta))
+            printf("\r\nAPP v%u.%u verified. Jumping...\r\n",
+                   meta.manifest.version >> 8, meta.manifest.version & 0xFF);
+        else
+            printf("\r\nAPP verified. Jumping...\r\n");
         Boot_JumpToApp();
         printf("APP jump failed. Enter recovery mode.\r\n");
     }
@@ -116,13 +136,14 @@ int main(void)
         break;
     }
 
-    printf("Waiting for YMODEM (send App.bin)...\r\n\r\n");
+    printf("Waiting for YMODEM (send App.signed.bin)...\r\n\r\n");
     Led_Set(LED_BLINK_SLOW);
     /* Fault 计数刻意不在跳转前清零: 若在跳转前清零, 崩溃循环的 APP
      * 每次复位都会重新拿到清零, 计数永远到不了上限。计数只由两处
      * 清零——升级成功提交后 (updater.c Finalize) 与 APP 稳定运行后
      * 调用 boot_api.h 的 Boot_ReportHealthy()。崩在启动阶段的固件
-     * 到不了上报点, 计数得以连续累积, 达到上限后停在升级模式 */
+     * 到不了上报点, 计数得以连续累积, 达到上限后自动回滚或停在
+     * 升级模式 */
     Updater_Begin();
 
     /* ---- 3. 升级主循环 (完成后自动跳转 APP) ---- */

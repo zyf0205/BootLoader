@@ -17,7 +17,10 @@
 /* ---- RX 环形缓冲 ---- */
 static uint8_t  s_rx_buf[USART_RX_BUF_SIZE];
 static uint16_t s_rx_read_pos = 0;      /* 消费位置 (仅主循环访问) */
-static uint8_t  s_rx_overflow = 0;      /* DMA 回卷覆盖未读数据标志 */
+static uint16_t s_rx_base_pos = 0;      /* 上次清空时的 DMA 写位置 */
+static uint32_t s_rx_wraps = 0;         /* 自上次清空以来 DMA 回卷次数 */
+static uint32_t s_rx_consumed = 0;      /* 自上次清空以来已消费字节数 */
+static uint8_t  s_rx_overflow = 0;      /* 未读数据被 DMA 覆盖标志 */
 
 /* ---- printf 重定向 (microlib) ---- */
 struct __FILE { int handle; };
@@ -98,6 +101,9 @@ void Usart_Init(void)
     USART_Cmd(CONSOLE_USART, ENABLE);
 
     s_rx_read_pos = 0;
+    s_rx_base_pos = 0;
+    s_rx_wraps    = 0;
+    s_rx_consumed = 0;
     s_rx_overflow = 0;
 }
 
@@ -115,24 +121,31 @@ void Usart_Putc(uint8_t ch)
 
 uint16_t Usart_RxAvailable(void)
 {
+    uint32_t produced;
     uint16_t write_pos;
 
-    /* 环形回卷检测: 写指针绕过整圈说明未读数据已被覆盖。传输完成标志
-     * 由硬件置位并保持到显式清除, 不像中断那样会被长时间阻塞 (如擦除
-     * Flash 期间取指停顿) 合并丢失; 也使"恰好写入整数圈、写指针回到
-     * 起点"的情形不再漏检。先清标志再读位置: 两步之间的回卷会重新置位,
-     * 留到下一次轮询处理, 不会漏
-     */
+    /* 先取写位置再查回卷标志, 见标志后再取一次写位置: 避免"查标志"
+     * 与"读 NDTR"之间恰好发生回卷——那会漏计一次回卷且读到回卷后的
+     * 小位置, 使累计产量回退、减法下溢成假溢出 */
+    write_pos = Usart_RxWritePos();
     if (DMA_GetFlagStatus(RX_DMA_STREAM, RX_DMA_TC_FLAG) != RESET)
     {
         DMA_ClearFlag(RX_DMA_STREAM, RX_DMA_TC_FLAG);
-        s_rx_overflow = 1;
+        s_rx_wraps++;
+        write_pos = Usart_RxWritePos();
     }
 
-    write_pos = Usart_RxWritePos();
+    produced = s_rx_wraps * USART_RX_BUF_SIZE + write_pos - s_rx_base_pos;
 
-    return (uint16_t)((write_pos - s_rx_read_pos + USART_RX_BUF_SIZE) %
-                      USART_RX_BUF_SIZE);
+    /* 生产超过消费量达到缓冲容量: 未读数据已被 DMA 覆盖, 数据不可信。
+     * 返回 0 让主循环尽快退出喂字节循环, 由上层检查溢出并重启会话 */
+    if ((produced - s_rx_consumed) > USART_RX_BUF_SIZE)
+    {
+        s_rx_overflow = 1;
+        return 0;
+    }
+
+    return (uint16_t)(produced - s_rx_consumed);
 }
 
 uint8_t Usart_ReadByte(uint8_t *byte)
@@ -142,14 +155,40 @@ uint8_t Usart_ReadByte(uint8_t *byte)
 
     *byte = s_rx_buf[s_rx_read_pos];
     s_rx_read_pos = (uint16_t)((s_rx_read_pos + 1) % USART_RX_BUF_SIZE);
+    s_rx_consumed++;
     return 0;
 }
 
 void Usart_FlushRx(void)
 {
     s_rx_read_pos = Usart_RxWritePos();
+    s_rx_base_pos = s_rx_read_pos;
+    s_rx_wraps    = 0;
+    s_rx_consumed = 0;
     DMA_ClearFlag(RX_DMA_STREAM, RX_DMA_TC_FLAG);   /* 丢弃的数据不再算回卷 */
     s_rx_overflow = 0;   /* 数据已丢弃, 溢出标志一并清除, 避免重复重启 */
+}
+
+void Usart_SyncRxIdle(uint32_t idle_ms)
+{
+    uint32_t total = Systick_GetTick();
+    uint16_t last  = Usart_RxWritePos();
+    uint32_t start = total;
+
+    /* 一帧发送过程中字节连续到达; 等待连续 idle_ms 无新字节再丢弃,
+     * 避免在半帧中间清空后留下残帧。最长等待 500ms 防止持续流挂死 */
+    while ((Systick_GetTick() - start) < idle_ms &&
+           (Systick_GetTick() - total) < 500u)
+    {
+        uint16_t now = Usart_RxWritePos();
+        if (now != last)
+        {
+            last  = now;
+            start = Systick_GetTick();
+        }
+    }
+
+    Usart_FlushRx();
 }
 
 uint8_t Usart_TakeRxOverflow(void)
@@ -178,5 +217,7 @@ void Usart_DeInit(void)
     USART_Cmd(CONSOLE_USART, DISABLE);
     USART_DeInit(CONSOLE_USART);
     DMA_ClearFlag(RX_DMA_STREAM, RX_DMA_TC_FLAG);
+    s_rx_wraps    = 0;
+    s_rx_consumed = 0;
     s_rx_overflow = 0;
 }

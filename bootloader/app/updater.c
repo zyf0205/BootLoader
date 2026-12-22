@@ -8,15 +8,35 @@
 #include "boot_policy.h"
 #include "boot_config.h"
 #include <stdio.h>
+#include <string.h>
+
+/* ================================================================== *
+ * 固件升级状态机
+ *
+ * 签名包格式 (总长 = APP字节数 + 300):
+ *   [manifest 44B][RSA-2048 签名 256B][APP 原始字节 N B]
+ *
+ * 流程:
+ *   1. 文件头: 检查文件名/包总大小
+ *   2. 前 300B: 校验 manifest 与签名、防降级 —— 失败不触碰旧固件
+ *   3. 准备: 备份当前有效 APP → 失效旧元数据 → 擦 APP 区
+ *   4. 写入 APP 字节, 跳过末包填充
+ *   5. 完成: 核对大小 + 重算 SHA-256 → 提交元数据 → 延时复位
+ *   准备阶段后的任何失败: 有有效备份则自动恢复旧 APP 并复位
+ * ================================================================== */
 
 /* ---- 内部状态 ---- */
 static updater_state_t s_state = UPDATER_WAITING;
 static uint32_t s_done_tick = 0;    /* 升级完成时刻 (SUCCESS 延时跳转用) */
 
 /* ---- 传输上下文 ---- */
-static uint32_t s_fw_size     = 0;     /* 本次固件总大小 (字节) */
-static uint32_t s_write_addr  = 0;     /* 下一包的写入地址 (APP 区内递增) */
-static uint16_t s_fw_version  = 0;     /* 文件名解析出的版本, 0 = 未知 */
+static uint32_t s_pkg_size = 0;     /* 签名包总大小 (字节) */
+static uint32_t s_pkg_off  = 0;     /* 已处理的包字节数 */
+static uint8_t  s_hdr_buf[FW_PACKAGE_HEADER]; /* 包首 manifest + 签名 */
+static fw_manifest_t s_manifest;    /* 已验签的 manifest */
+static uint8_t  s_signature[FW_SIGNATURE_SIZE];
+static uint32_t s_app_written = 0;  /* 已写入 APP 区的固件字节数 */
+static uint8_t  s_prepared = 0;     /* 已备份/失效元数据/擦 APP, 失败需回滚 */
 
 /* ======================== 辅助函数 ======================== */
 
@@ -33,44 +53,6 @@ static const char *BaseName(const char *name)
         p++;
     }
     return base;
-}
-
-/* 从文件名解析 "vX.Y" 版本, 如 "led_v1.2.bin" -> 0x0102, 失败返回 0 */
-static uint16_t ParseVersion(const char *name)
-{
-    const char *p = name;
-
-    while (*p)
-    {
-        if (*p == 'v' || *p == 'V')
-        {
-            uint32_t major = 0, minor = 0;
-            const char *q = p + 1;
-
-            while (*q >= '0' && *q <= '9')
-            {
-                /* 超过 0xFF 后停止累加, 防止超长数字串溢出回绕成合法版本 */
-                if (major <= 0xFFu)
-                    major = major * 10 + (uint32_t)(*q - '0');
-                q++;
-            }
-
-            if (q != p + 1 && *q == '.')
-            {
-                q++;
-                while (*q >= '0' && *q <= '9')
-                {
-                    if (minor <= 0xFFu)
-                        minor = minor * 10 + (uint32_t)(*q - '0');
-                    q++;
-                }
-                if (major <= 0xFFu && minor <= 0xFFu)
-                    return (uint16_t)((major << 8) | minor);
-            }
-        }
-        p++;
-    }
-    return 0;
 }
 
 static uint8_t IsHexFile(const char *name)
@@ -102,63 +84,70 @@ static int YmodemSend(const uint8_t *data, uint16_t len)
     return 0;
 }
 
-/* ======================== YMODEM 回调 ======================== */
-
-static int OnHeader(const char *name, uint32_t size)
+/* 准备接收: 验证 manifest/签名/防降级, 成功后备份并擦除旧固件。
+ * 返回非 0 时尚未改动任何 Flash (备份创建失败除外, 旧固件仍完好) */
+static int PreparePackage(void)
 {
-    const char *base = BaseName(name);
-    uint8_t    app_valid;
-    uint16_t   incoming_ver;
-    fw_meta_t  meta;
+    fw_manifest_t m;
+    fw_meta_t cur;
+    const uint8_t *sig = &s_hdr_buf[FW_MANIFEST_SIZE];
+    uint8_t app_valid;
 
-    if (IsHexFile(base))
+    memcpy(&m, s_hdr_buf, sizeof(m));
+
+    if (!FwManifest_IsValid(&m, APP_SIZE))
     {
-        printf("\r\nError: HEX files are not supported. Send App.bin.\r\n");
+        printf("\r\nError: invalid manifest.\r\n");
         return -1;
     }
 
-    /* 大小检查 */
-    if (size == 0 || size > APP_SIZE)
+    if (m.size != (s_pkg_size - FW_PACKAGE_HEADER))
     {
-        printf("\r\nError: file size %lu out of range (max %lu).\r\n",
-               (unsigned long)size, (unsigned long)APP_SIZE);
+        printf("\r\nError: package size mismatch.\r\n");
         return -1;
     }
 
-    /* 防降级: 仅当当前 APP 实际完好 (元数据 + 向量表 + CRC32 全部
-     * 通过) 时拒绝更旧版本。元数据有效但固件已损坏 (如 SWD 直刷裸
-     * 固件) 时放行任意版本, 保证旧版本可救砖 */
-    app_valid    = Flash_IsAppValid();
-    incoming_ver = ParseVersion(base);
-    if (app_valid && Flash_LoadMeta(&meta) &&
-        !BootPolicy_AllowUpgrade(app_valid, meta.version, incoming_ver))
+    printf("Verifying signature...");
+    if (!FwManifest_VerifySignature(&m, sig))
     {
-        printf("\r\nError: downgrade rejected (installed v%u.%u, incoming v%u.%u).\r\n",
-               meta.version >> 8, meta.version & 0xFF,
-               incoming_ver >> 8, incoming_ver & 0xFF);
+        printf("FAILED\r\n");
+        printf("Error: signature verification failed.\r\n");
+        return -1;
+    }
+    printf("OK\r\n");
+
+    printf("File size: %lu bytes\r\n", (unsigned long)m.size);
+    printf("Version  : v%u.%u\r\n", m.version >> 8, m.version & 0xFF);
+
+    /* 防降级: 仅当当前 APP 实际完好时, 拒绝比已装版本更旧的签名版本 */
+    app_valid = Flash_IsAppValid();
+    if (app_valid && Flash_LoadMeta(&cur) &&
+        !BootPolicy_AllowUpgrade(app_valid, cur.manifest.version, m.version))
+    {
+        printf("Error: downgrade rejected (installed v%u.%u, incoming v%u.%u).\r\n",
+               cur.manifest.version >> 8, cur.manifest.version & 0xFF,
+               m.version >> 8, m.version & 0xFF);
         return -1;
     }
 
-    s_fw_size    = size;
-    s_write_addr = APP_ADDR;
-    s_fw_version = incoming_ver;
+    /* 改动旧固件前先备份 (仅当前固件有效时) */
+    if (app_valid)
+    {
+        printf("Creating backup...");
+        if (Flash_CreateBackup() != FLASH_OK)
+        {
+            printf("FAILED\r\n");
+            printf("Error: backup creation failed.\r\n");
+            return -1;
+        }
+        printf("OK\r\n");
+    }
 
-    printf("\r\nFile   : %s\r\n", base);
-    printf("Size   : %lu bytes\r\n", (unsigned long)size);
-    if (s_fw_version != 0)
-        printf("Version: v%d.%d\r\n", s_fw_version >> 8, s_fw_version & 0xFF);
-
-    Led_Set(LED_BLINK_FAST);
-    return 0;
-}
-
-static int OnPrepare(void)
-{
-    flash_err_t err;
+    /* 进入准备阶段: 之后的任何失败由 Restart() 尝试回滚 */
+    s_prepared = 1;
 
     printf("Invalidating old metadata...");
-    err = Flash_InvalidateMeta();
-    if (err != FLASH_OK)
+    if (Flash_InvalidateMeta() != FLASH_OK)
     {
         printf("FAILED\r\n");
         return -1;
@@ -166,44 +155,108 @@ static int OnPrepare(void)
     printf("OK\r\n");
 
     printf("Erasing APP region...");
-    err = Flash_EraseApp();
-    if (err != FLASH_OK)
+    if (Flash_EraseApp() != FLASH_OK)
     {
         printf("FAILED\r\n");
         return -1;
     }
-    printf("OK\r\n\r\nReceiving ");
+    printf("OK\r\nReceiving ");
+
+    /* 验签/备份/擦除期间发送端可能反复重传首包, 缓冲区里只剩重复帧或
+     * 半帧。等线路空闲后丢弃这些残留并清溢出标志, 再返回让 YMODEM 发 ACK */
+    Usart_SyncRxIdle(20);
+
+    s_manifest = m;
+    memcpy(s_signature, sig, FW_SIGNATURE_SIZE);
+    s_app_written = 0;
+    Led_Set(LED_BLINK_FAST);
+    return 0;
+}
+
+/* ======================== YMODEM 回调 ======================== */
+
+static int OnHeader(const char *name, uint32_t size)
+{
+    const char *base = BaseName(name);
+
+    if (IsHexFile(base))
+    {
+        printf("\r\nError: HEX files are not supported. Send App.signed.bin.\r\n");
+        return -1;
+    }
+
+    /* 包总大小 = APP 字节数 + manifest/签名头 */
+    if (size <= FW_PACKAGE_HEADER || size > (APP_SIZE + FW_PACKAGE_HEADER))
+    {
+        printf("\r\nError: signed package size %lu out of range (max %lu).\r\n",
+               (unsigned long)size,
+               (unsigned long)(APP_SIZE + FW_PACKAGE_HEADER));
+        return -1;
+    }
+
+    s_pkg_size    = size;
+    s_pkg_off     = 0;
+    s_app_written = 0;
+    s_prepared    = 0;
+
+    printf("\r\nFile   : %s\r\n", base);
+    return 0;
+}
+
+/* 文件头已 ACK, 准备动作推迟到收到包首 300B 并验签之后 */
+static int OnPrepare(void)
+{
     return 0;
 }
 
 static int OnData(const uint8_t *data, uint16_t len)
 {
-    flash_err_t err;
-    uint32_t written = s_write_addr - APP_ADDR;
-    uint32_t remain  = (s_fw_size > written) ? (s_fw_size - written) : 0;
+    uint32_t i = 0;
 
-    /* YMODEM 末包按 128/1024 字节对齐填充, 实际写入量以文件大小为准 */
-    uint16_t write_len = (remain < len) ? (uint16_t)remain : len;
-    if (write_len == 0)
+    while (i < len && s_pkg_off < s_pkg_size)
     {
-        /* 数据已收满, 忽略多余的填充包 */
-        return 0;
+        if (!s_prepared)
+        {
+            uint32_t need = FW_PACKAGE_HEADER - s_pkg_off;
+            uint32_t take = (uint32_t)len - i;
+
+            if (take > need)
+                take = need;
+            memcpy(&s_hdr_buf[s_pkg_off], &data[i], take);
+            s_pkg_off += take;
+            i += take;
+
+            if (s_pkg_off == FW_PACKAGE_HEADER)
+            {
+                if (PreparePackage() != 0)
+                    return -1;
+            }
+        }
+        else
+        {
+            uint32_t app_remain = s_manifest.size - s_app_written;
+            uint32_t pkg_remain = s_pkg_size - s_pkg_off;
+            uint32_t take = (uint32_t)len - i;
+
+            if (take > app_remain)
+                take = app_remain;
+            if (take > pkg_remain)
+                take = pkg_remain;
+            if (take == 0)
+                break;
+
+            if (Flash_Write(APP_ADDR + s_app_written, &data[i], take) != FLASH_OK)
+            {
+                printf("\r\nError: flash write failed.\r\n");
+                return -1;
+            }
+            s_app_written += take;
+            s_pkg_off     += take;
+            i += take;
+        }
     }
 
-    if (s_write_addr + write_len > APP_END_ADDR)
-    {
-        printf("\r\nError: address overflow.\r\n");
-        return -1;
-    }
-
-    err = Flash_Write(s_write_addr, data, write_len);
-    if (err != FLASH_OK)
-    {
-        printf("\r\nError: flash write failed (%d).\r\n", (int)err);
-        return -1;
-    }
-
-    s_write_addr += write_len;
+    /* 包尾填充字节 (s_pkg_off 已到 s_pkg_size) 直接忽略 */
     return 0;
 }
 
@@ -222,8 +275,22 @@ static uint8_t SessionStarted(void)
 
 /* ======================== 升级流程 ======================== */
 
+/* 回到等待状态。若已进入准备阶段 (旧 APP 已被擦除), 先尝试用备份
+ * 自动恢复旧固件并复位; 无备份或恢复失败才继续等待重新上传 */
 static void Restart(void)
 {
+    if (s_prepared)
+    {
+        printf("\r\nUpdate failed, restoring backup...\r\n");
+        if (Boot_RestoreBackupAndReset())
+            return;   /* 正常路径不返回 (复位回旧 APP) */
+        printf("Restore failed, staying in recovery mode.\r\n");
+    }
+
+    s_prepared    = 0;
+    s_pkg_off     = 0;
+    s_app_written = 0;
+
     Led_Set(LED_BLINK_SLOW);   /* 回到等待状态, 恢复慢闪指示 */
     printf("\r\nRestarting receiver, waiting for YMODEM...\r\n");
     ymodem_stop();
@@ -232,33 +299,38 @@ static void Restart(void)
     s_state = UPDATER_WAITING;
 }
 
-/* 传输完成: CRC32 校验 + 保存元数据, 成功后延时复位启动 APP */
+/* 传输完成: 核对大小 + SHA-256 摘要, 成功后保存元数据并延时复位 */
 static void Finalize(void)
 {
     fw_meta_t meta;
-    uint32_t crc;
+    uint8_t   digest[32];
 
     printf("done.\r\n");
 
-    if ((s_write_addr - APP_ADDR) != s_fw_size)
+    if (s_app_written != s_manifest.size || s_pkg_off != s_pkg_size)
     {
-        printf("Error: size mismatch (%lu != %lu).\r\n",
-               (unsigned long)(s_write_addr - APP_ADDR),
-               (unsigned long)s_fw_size);
+        printf("Error: package incomplete (%lu != %lu).\r\n",
+               (unsigned long)s_app_written,
+               (unsigned long)s_manifest.size);
         Restart();
         return;
     }
 
-    printf("Calculating CRC32...");
-    crc = Flash_CalcAppCrc32(s_fw_size);
-    printf("done (0x%08lX)\r\n", (unsigned long)crc);
+    printf("Calculating SHA-256...");
+    Flash_CalcAppSha256(s_manifest.size, digest);
+    if (memcmp(digest, s_manifest.sha256, 32) != 0)
+    {
+        printf("FAILED\r\nError: firmware digest mismatch.\r\n");
+        Restart();
+        return;
+    }
+    printf("OK\r\n");
 
     printf("Saving metadata...");
-    meta.magic    = META_MAGIC;
-    meta.size     = s_fw_size;
-    meta.crc32    = crc;
-    meta.version  = s_fw_version;
-    meta.reserved = 0;
+    memset(&meta, 0, sizeof(meta));
+    meta.manifest = s_manifest;
+    memcpy(meta.signature, s_signature, FW_SIGNATURE_SIZE);
+    meta.meta_crc32 = 0;
 
     if (Flash_SaveMeta(&meta) != FLASH_OK)
     {
@@ -268,9 +340,10 @@ static void Finalize(void)
     }
     printf("OK\r\n");
 
+    s_prepared = 0;
+
     /* 升级成功: 固件已被校验与提交, Fault 计数失去意义, 复位前清零。
-     * 未在此路径清零的 Fault 计数 (recovery 中放弃升级直接断电) 会
-     * 继续闩锁, 直到新 APP 稳定运行后调用 Boot_ReportHealthy() */
+     * 备份镜像保留为上一版可回退固件, 直到下次升级覆盖或发生回滚 */
     Boot_ClearFaultResets();
 
     printf("\r\nUpdate success! Rebooting to APP in %d s...\r\n",
@@ -300,7 +373,10 @@ void Updater_Init(void)
 
 void Updater_Begin(void)
 {
-    s_state = UPDATER_WAITING;
+    s_state       = UPDATER_WAITING;
+    s_prepared    = 0;
+    s_pkg_off     = 0;
+    s_app_written = 0;
 
     Usart_FlushRx();   /* 丢弃上电/上次会话残留的 RX 脏数据 */
     ymodem_start();

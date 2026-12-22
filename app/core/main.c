@@ -1,21 +1,38 @@
 /* ================================================================== *
  * APP 演示固件入口
- * 功能: LED 心跳 (1s 周期); 长按 USER 键 1.5s 通过 boot_api 请求
- * 重入 Bootloader 进入 YMODEM 升级模式 (保留的软件重入 API 演示);
- * 稳定运行 5 s 后通过 boot_api 上报健康, 清零 Bootloader 的 Fault 计数。
+ * 功能: 启动打印版本; LED 心跳 (每 2 s 翻转, 完整周期 4 s); 长按 USER 键 1.5s 通过
+ * boot_api 请求重入 Bootloader 进入 YMODEM 升级模式 (保留的软件
+ * 重入 API 演示); 稳定运行 5 s 后通过 boot_api 上报健康, 清零
+ * Bootloader 的 Fault 计数。
+ *
+ * 板级测试宏 (默认关闭, 在工程预处理宏中定义):
+ *   APP_TEST_FAULT_BEFORE_HEALTHY - 健康上报前经 Boot_ReportFaultReset()
+ *       上报一次致命异常并复位, 用于验证连续异常后的自动回滚
+ *   APP_TEST_HEALTHY_DELAY_MS     - 覆盖 5 s 健康上报延时
  * ================================================================== */
 
 #include "stm32f4xx.h"
 #include "systick.h"
 #include "led.h"
 #include "key.h"
+#include "usart.h"
 #include "boot_api.h"
 #include "flash_config.h"
+#include "app_version.h"
+#include <stdio.h>
 
-#define LED_BLINK_INTERVAL_MS  1000    /* 心跳闪烁周期 */
+#define LED_BLINK_INTERVAL_MS  2000    /* 心跳翻转间隔 (完整周期 4 s) */
 #define REENTRY_HOLD_MS        1500    /* 长按进入升级模式的判定时间 */
 #define REENTRY_BLINK_MS       100     /* 长按期间 LED 快闪提示 */
-#define HEALTHY_REPORT_MS      5000    /* 稳定运行多久后清零 Fault 计数 */
+
+#ifndef APP_TEST_HEALTHY_DELAY_MS
+#define APP_TEST_HEALTHY_DELAY_MS   5000   /* 稳定运行多久后清零 Fault 计数 */
+#endif
+#define HEALTHY_REPORT_MS      APP_TEST_HEALTHY_DELAY_MS
+
+#ifdef APP_TEST_FAULT_BEFORE_HEALTHY
+#define TEST_FAULT_DELAY_MS    300
+#endif
 
 void Systick_OnTick(void)
 {
@@ -37,6 +54,9 @@ int main(void)
     Systick_Init();
     Led_Init();
     Key_Init();
+    Usart_Init();
+
+    printf("\r\nAPP v%d.%d started\r\n", APP_VERSION_MAJOR, APP_VERSION_MINOR);
 
     Led_Set(LED_ON);
     blink_tick = Systick_GetTick();
@@ -44,6 +64,16 @@ int main(void)
 
     while (1)
     {
+#ifdef APP_TEST_FAULT_BEFORE_HEALTHY
+        /* 测试模式: 在健康上报前上报致命异常并复位, 连续 3 次后
+         * Bootloader 应自动从备份恢复上一版固件 */
+        if ((Systick_GetTick() - run_tick) >= TEST_FAULT_DELAY_MS)
+        {
+            printf("APP test: fatal fault reset\r\n");
+            Boot_ReportFaultReset();   /* 不返回 */
+        }
+#endif
+
         /* 稳定运行 5 s 后上报健康, 清零 Bootloader 的连续 Fault 复位
          * 计数。必须放在"跑稳之后": 启动就崩的固件到不了这里, 计数
          * 才能连续累积, 达到上限后 Bootloader 停在升级模式。
@@ -53,6 +83,7 @@ int main(void)
         {
             Boot_ReportHealthy();
             healthy_reported = 1;
+            printf("APP healthy reported\r\n");
         }
 
         /* 长按 USER 键 (PC13) 1.5s -> 请求重入 Bootloader 升级模式:

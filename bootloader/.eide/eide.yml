@@ -19,6 +19,13 @@ virtualFolder:
         - path: drivers/flash/flash.c
         - path: drivers/crc32/crc32.c
       folders: []
+    - name: Crypto
+      files:
+        - path: crypto/sha256.c
+        - path: crypto/rsa_verify.c
+        - path: crypto/fw_manifest.c
+        - path: crypto/boot_pubkey.c
+      folders: []
     - name: Protocols
       files:
         - path: protocols/ymodem/ymodem.c
@@ -66,6 +73,7 @@ targets:
         - drivers/usart
         - drivers/flash
         - drivers/crc32
+        - crypto
         - protocols/ymodem
         - app
         - modules/board
@@ -103,7 +111,7 @@ targets:
             C_FLAGS: --diag_suppress=1 --diag_suppress=1295
             c99-mode: true
             one-elf-section-per-function: true
-            optimization: level-0
+            optimization: level-2
             warnings: unspecified
           global:
             output-debug-info: enable
