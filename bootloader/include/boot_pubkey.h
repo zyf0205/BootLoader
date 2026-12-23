@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* RSA-2048 公钥常量，由 tools/fw_sign.py keygen 生成，勿手工修改 */
+/* RSA-2048 公钥常量，由 tools/bl.py keygen 生成，勿手工修改 */
 #define BOOT_PUBKEY_LIMBS    64
 #define BOOT_PUBKEY_E        65537u
 

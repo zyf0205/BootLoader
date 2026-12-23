@@ -8,15 +8,16 @@
  *  | 区域           | 地址      | 大小     | 用途                 |
  *  +----------------+----------+----------+----------------------+
  *  | Bootloader     | 0x08000000|  16KB    | Sector 0, 只读      |
- *  | Metadata       | 0x08004000|  16KB    | Sector 1, 生效固件元数据 |
+ *  | Metadata       | 0x08004000|  16KB    | Sector 1, 前8KB生效  |
+ *  |                |          |          | 元数据/后8KB备份元数据 |
  *  | APP            | 0x08008000|  224KB   | Sector 2-5, 运行槽   |
  *  | Backup         | 0x08040000|  256KB   | Sector 6-7, 备份镜像 |
- *  |                |          |          | (前 224KB) + 备份元数据 |
  *  +----------------+----------+----------+----------------------+
  *
- * 备份元数据位于 Backup 区尾部 0x08078000 (留 32KB 余量), 与镜像
- * 不重叠。APP 地址/大小以 boot_api.h 契约为准, 修改分区时两个工程
- * 必须同步更新链接配置。
+ * Sector 1 前半区 (0x08004000) 与后半区 (0x08006000) 各自是一个 26 槽
+ * 追加日志 (每槽 304B, 含作废墓碑记录), 互不擦除对方。备份镜像放在
+ * Sector 6-7, 元数据放在 Sector 1 后半区, 即使备份大于 224KB 也不冲突。
+ * APP 地址/大小以 boot_api.h 契约为准。
  * ================================================================== */
 
 #include "stm32f4xx.h"
@@ -31,15 +32,15 @@
 #define APP_SIZE            BOOT_APP_MAX_SIZE
 #define APP_END_ADDR        (APP_ADDR + APP_SIZE)
 
-/* ---- Metadata (Sector 1) ---- */
+/* ---- Metadata (Sector 1: 前 8KB 生效元数据, 后 8KB 备份元数据) ---- */
 #define META_ADDR           0x08004000
+#define BACKUP_META_ADDR    0x08006000
 
-/* ---- Backup (Sector 6-7) ---- */
+/* ---- Backup (Sector 6-7, 纯镜像区) ---- */
 #define BACKUP_ADDR         0x08040000
 #define BACKUP_SIZE         0x40000     /* 256KB */
-#define BACKUP_META_ADDR    0x08078000  /* Backup 区尾部, 与镜像不重叠 */
 
 /* ---- 串口接收缓冲 ---- */
-#define USART_RX_BUF_SIZE   2048        /* DMA 环形缓冲, 为主循环阻塞操作留余量 */
+#define USART_RX_BUF_SIZE   8192        /* DMA 环形缓冲, 支撑 4KB 滑动窗口 */
 
 #endif /* __FLASH_CONFIG_H */

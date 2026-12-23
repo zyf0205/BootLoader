@@ -33,6 +33,9 @@ uint8_t Usart_TakeRxOverflow(void);
 /* 等待 TX 完成 (跳转 APP 前调用) */
 void Usart_WaitTxIdle(void);
 
+/* 运行时切换波特率 (等 TX 发完, 重置 RX DMA 缓冲并丢弃残留字节) */
+void Usart_SetBaudrate(uint32_t baud);
+
 /* 关闭所有串口外设 (跳转 APP 前调用) */
 void Usart_DeInit(void);
 

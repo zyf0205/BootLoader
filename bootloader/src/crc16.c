@@ -1,23 +1,26 @@
 #include "crc16.h"
 
-/* 逐位 (bit-by-bit) 实现: 每个字节先异或到 CRC 高 8 位, 再迭代
- * 8 次 —— 最高位为 1 则左移一位并异或多项式 0x1021, 否则仅左移。
- * 数据包最多 1KB, 主循环逐位计算耗时可接受, 无需 512 字节查表。 */
-uint16_t Crc16_Calc(const uint8_t *data, uint32_t len)
+/* 逐位实现: 无 512B 查表, 节省 ROM。单帧 ≤1KB, 校验耗时约百微秒级 */
+uint16_t Crc16_Update(uint16_t crc, const uint8_t *data, uint32_t len)
 {
-    uint16_t crc = 0x0000;
+    uint32_t i;
+    uint8_t j;
 
-    for (uint32_t i = 0; i < len; i++)
+    for (i = 0; i < len; i++)
     {
         crc ^= (uint16_t)data[i] << 8;
-        for (uint8_t j = 0; j < 8; j++)
+        for (j = 0; j < 8; j++)
         {
-            if (crc & 0x8000)
-                crc = (uint16_t)((crc << 1) ^ 0x1021);
+            if (crc & 0x8000u)
+                crc = (uint16_t)((crc << 1) ^ 0x1021u);
             else
                 crc = (uint16_t)(crc << 1);
         }
     }
-
     return crc;
+}
+
+uint16_t Crc16_Calc(const uint8_t *data, uint32_t len)
+{
+    return Crc16_Update(0xFFFFu, data, len);
 }

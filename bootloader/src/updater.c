@@ -1,5 +1,5 @@
 #include "updater.h"
-#include "ymodem.h"
+#include "ubp.h"
 #include "usart.h"
 #include "flash.h"
 #include "led.h"
@@ -7,424 +7,566 @@
 #include "boot.h"
 #include "boot_policy.h"
 #include "boot_config.h"
-#include <stdio.h>
+#include "version.h"
 #include <string.h>
 
 /* ================================================================== *
- * 固件升级状态机
+ * UBP 升级会话编排
  *
- * 签名包格式 (总长 = APP字节数 + 300):
- *   [manifest 44B][RSA-2048 签名 256B][APP 原始字节 N B]
+ * BEGIN payload (304B):
+ *   [0..299] 签名包头 (manifest 44B + RSA 签名 256B)
+ *   [300..301] flags (u16, bit0 = 允许降级)
+ *   [302..303] 期望窗口大小 (u16, 仅信息记录)
+ * BEGIN 响应 payload (4B): next_offset (u32, 包内偏移, 从 300 起)
  *
- * 流程:
- *   1. 文件头: 检查文件名/包总大小
- *   2. 前 300B: 校验 manifest 与签名、防降级 —— 失败不触碰旧固件
- *   3. 准备: 备份当前有效 APP → 失效旧元数据 → 擦 APP 区
- *   4. 写入 APP 字节, 跳过末包填充
- *   5. 完成: 核对大小 + 重算 SHA-256 → 提交元数据 → 延时复位
- *   准备阶段后的任何失败: 有有效备份则自动恢复旧 APP 并复位
+ * DATA payload:
+ *   [0..3] offset (u32, 在签名包中的字节偏移, 300 起且相对 APP 4 字节对齐)
+ *   [4..]  数据字节 (≤1020B, 4B 对齐)
+ * DATA 响应 payload (4B): next_offset (u32, 累计已确认偏移; 未按序到达时
+ *   返回当前期望值, 发送端从该偏移重发即可)
+ *
+ * PING 响应 payload (14B):
+ *   [0]=协议版本(1) [1]=标志(bit0 app_valid, bit1 backup_valid, bit2 session_active)
+ *   [2..3]=当前APP版本(u16) [4..5]=BL版本(u16)
+ *   [6..9]=APP最大字节数(u32) [10..11]=最大窗口(u16)
+ *   [12]=Fault复位计数(封顶255) [13]=保留(0)
+ *
+ * SET_BAUD payload (4B): baud (u32); 先按旧波特率回 OK 再切到新波特率,
+ * BOOT_BAUD_FALLBACK_MS 内未收到合法帧自动回退 115200。
  * ================================================================== */
 
-/* ---- 内部状态 ---- */
-static updater_state_t s_state = UPDATER_WAITING;
-static uint32_t s_done_tick = 0;    /* 升级完成时刻 (SUCCESS 延时跳转用) */
+#define UP_IDLE     0
+#define UP_RECV     1
+#define UP_DONE     2
 
-/* ---- 传输上下文 ---- */
-static uint32_t s_pkg_size = 0;     /* 签名包总大小 (字节) */
-static uint32_t s_pkg_off  = 0;     /* 已处理的包字节数 */
-static uint8_t  s_hdr_buf[FW_PACKAGE_HEADER]; /* 包首 manifest + 签名 */
-static fw_manifest_t s_manifest;    /* 已验签的 manifest */
-static uint8_t  s_signature[FW_SIGNATURE_SIZE];
-static uint32_t s_app_written = 0;  /* 已写入 APP 区的固件字节数 */
-static uint8_t  s_prepared = 0;     /* 已备份/失效元数据/擦 APP, 失败需回滚 */
+#define UBP_MAX_WINDOW   4096u
+
+static uint8_t  s_up_state = UP_IDLE;
+static uint8_t  s_prepared = 0;         /* 已擦除 APP/写墓碑, 失败需回滚 */
+static uint8_t  s_auto_reboot = 1;      /* END 后是否自动延时复位 */
+static ubp_parser_t s_parser;
+
+static uint8_t  s_hdr[FW_PACKAGE_HEADER];  /* 已验签包首 300B */
+static uint8_t  s_hdr_valid = 0;
+static fw_manifest_t s_manifest;
+static uint32_t s_pkg_size = 0;         /* manifest.size + 300 */
+static uint32_t s_offset = 0;           /* 下一个期望的包字节偏移 */
+static uint32_t s_last_tick = 0;        /* 最近一次活动时刻 */
+static uint32_t s_done_tick = 0;        /* 进入 DONE 的时刻 */
+
+static uint8_t  s_baud_fallback_en = 0; /* 非默认波特率待确认标志 */
+static uint32_t s_baud_change_tick = 0;
+
+/* 响应发送缓冲 (8B 头 + 16B payload + 2B CRC, 所有响应均不超过 16B payload) */
+static uint8_t  s_tx_buf[UBP_HDR_SIZE + 32u + UBP_CRC_SIZE];
 
 /* ======================== 辅助函数 ======================== */
 
-/* 取文件名 (去掉路径前缀) */
-static const char *BaseName(const char *name)
+static void PutLe16(uint8_t *p, uint16_t v)
 {
-    const char *p = name;
-    const char *base = name;
-
-    while (*p)
-    {
-        if (*p == '/' || *p == '\\')
-            base = p + 1;
-        p++;
-    }
-    return base;
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)(v >> 8);
 }
 
-static uint8_t IsHexFile(const char *name)
+static void PutLe32(uint8_t *p, uint32_t v)
 {
-    const char *p = name;
-    const char *ext = NULL;
-
-    while (*p)
-    {
-        if (*p == '.')
-            ext = p + 1;
-        p++;
-    }
-
-    return ext != NULL &&
-           (ext[0] == 'h' || ext[0] == 'H') &&
-           (ext[1] == 'e' || ext[1] == 'E') &&
-           (ext[2] == 'x' || ext[2] == 'X') &&
-           ext[3] == '\0';
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-/* 协议控制字节使用阻塞发送，确保 ACK/NAK/C 已交给 USART 后再推进状态机。 */
-static int YmodemSend(const uint8_t *data, uint16_t len)
+static uint16_t GetLe16(const uint8_t *p)
 {
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t GetLe32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void SendResp(uint8_t cmd, uint8_t status, uint16_t seq,
+                     const uint8_t *payload, uint16_t len)
+{
+    uint16_t n = ubp_pack_response(s_tx_buf, cmd, status, seq, payload, len);
     uint16_t i;
 
-    for (i = 0; i < len; i++)
-        Usart_Putc(data[i]);
-    return 0;
+    for (i = 0; i < n; i++)
+        Usart_Putc(s_tx_buf[i]);
 }
 
-/* 准备接收: 验证 manifest/签名/防降级, 成功后备份并擦除旧固件。
- * 返回非 0 时尚未改动任何 Flash (备份创建失败除外, 旧固件仍完好) */
-static int PreparePackage(void)
+static void SendOffset(uint8_t cmd, uint8_t status, uint16_t seq, uint32_t offset)
+{
+    uint8_t buf[4];
+    PutLe32(buf, offset);
+    SendResp(cmd, status, seq, buf, 4);
+}
+
+static uint32_t NowMs(void)
+{
+    return Systick_GetTick();
+}
+
+static uint8_t WindowIdleElapsed(uint32_t limit_ms)
+{
+    return (uint8_t)((NowMs() - s_last_tick) >= limit_ms);
+}
+
+/* 会话失败后的收尾: 已进入擦写阶段则尝试恢复备份并复位; 否则回到空闲等待。
+ * 只有确认旧固件已不可运行时才靠备份恢复; 无备份时留在 BL 等待重新 BEGIN */
+static void FailAndRecover(void)
+{
+    uint8_t was_prepared = s_prepared;
+
+    s_up_state    = UP_IDLE;
+    s_prepared    = 0;
+    s_offset      = 0;
+    s_pkg_size    = 0;
+    s_hdr_valid   = 0;
+
+    Led_Set(LED_BLINK_SLOW);
+
+    if (was_prepared)
+    {
+        Usart_WaitTxIdle();
+        if (Boot_RestoreBackupAndReset())
+            return;   /* 成功路径复位, 不返回 */
+    }
+
+    Usart_FlushRx();
+    ubp_parser_reset(&s_parser);
+    s_last_tick = NowMs();
+}
+
+static void DoSystemResetNow(void)
+{
+    Usart_WaitTxIdle();
+    __disable_irq();
+    NVIC_SystemReset();
+    while (1)
+    {
+    }
+}
+
+/* ======================== 各命令处理 ======================== */
+
+static void HandlePing(const ubp_frame_t *f)
+{
+    uint8_t buf[14];
+    fw_meta_t meta;
+    uint32_t faults = Boot_PeekFaultResets();
+    uint8_t app_valid = Flash_IsAppValid();
+    uint16_t cur_ver = 0;
+
+    if (Flash_LoadMeta(&meta))
+        cur_ver = meta.manifest.version;
+
+    memset(buf, 0, sizeof(buf));
+    buf[0] = UBP_VERSION;
+    buf[1] = (uint8_t)((app_valid ? 0x01u : 0u) |
+                       (Flash_IsBackupValid() ? 0x02u : 0u) |
+                       (s_up_state == UP_RECV ? 0x04u : 0u));
+    PutLe16(&buf[2], cur_ver);
+    PutLe16(&buf[4], (uint16_t)((BL_VERSION_MAJOR << 8) | BL_VERSION_MINOR));
+    PutLe32(&buf[6], (uint32_t)APP_SIZE);
+    PutLe16(&buf[10], (uint16_t)UBP_MAX_WINDOW);
+    buf[12] = (uint8_t)(faults > 255u ? 255u : faults);
+
+    SendResp(UBP_CMD_PING, UBP_ST_OK, f->seq, buf, sizeof(buf));
+}
+
+/* 全新会话准备: 验签/防降级 -> 备份旧 APP -> 墓碑失效元数据 -> 按需擦除。
+ * 返回 UBP_ST_OK 表示已进入 UP_RECV (s_offset=300)。失败时不改动旧固件
+ * (除非已进入擦写阶段, 由调用方决定后续处理) */
+static uint8_t PrepareFreshSession(const uint8_t *hdr, uint16_t flags)
 {
     fw_manifest_t m;
     fw_meta_t cur;
-    const uint8_t *sig = &s_hdr_buf[FW_MANIFEST_SIZE];
     uint8_t app_valid;
 
-    memcpy(&m, s_hdr_buf, sizeof(m));
-
+    memcpy(&m, hdr, sizeof(m));
     if (!FwManifest_IsValid(&m, APP_SIZE))
-    {
-        printf("\r\nError: invalid manifest.\r\n");
-        return -1;
-    }
+        return UBP_ST_BAD_MANIFEST;
 
-    if (m.size != (s_pkg_size - FW_PACKAGE_HEADER))
-    {
-        printf("\r\nError: package size mismatch.\r\n");
-        return -1;
-    }
+    if (!FwManifest_VerifySignature(&m, &hdr[FW_MANIFEST_SIZE]))
+        return UBP_ST_BAD_SIG;
 
-    printf("Verifying signature...");
-    if (!FwManifest_VerifySignature(&m, sig))
-    {
-        printf("FAILED\r\n");
-        printf("Error: signature verification failed.\r\n");
-        return -1;
-    }
-    printf("OK\r\n");
-
-    printf("File size: %lu bytes\r\n", (unsigned long)m.size);
-    printf("Version  : v%u.%u\r\n", m.version >> 8, m.version & 0xFF);
-
-    /* 防降级: 仅当当前 APP 实际完好时, 拒绝比已装版本更旧的签名版本 */
     app_valid = Flash_IsAppValid();
-    if (app_valid && Flash_LoadMeta(&cur) &&
-        !BootPolicy_AllowUpgrade(app_valid, cur.manifest.version, m.version))
+    if (app_valid && (flags & UBP_BEGIN_FLAG_DOWNGRADE) == 0u)
     {
-        printf("Error: downgrade rejected (installed v%u.%u, incoming v%u.%u).\r\n",
-               cur.manifest.version >> 8, cur.manifest.version & 0xFF,
-               m.version >> 8, m.version & 0xFF);
-        return -1;
+        if (Flash_LoadMeta(&cur) &&
+            !BootPolicy_AllowUpgrade(app_valid, cur.manifest.version, m.version))
+            return UBP_ST_DOWNGRADE;
     }
 
-    /* 改动旧固件前先备份 (仅当前固件有效时) */
+    /* 备份当前有效 APP。若 APP 已无效 (如前一未完成会话留下的半成品),
+     * 保留备份区里已有的上一份好固件不动, 不覆盖备份 */
     if (app_valid)
     {
-        printf("Creating backup...");
         if (Flash_CreateBackup() != FLASH_OK)
-        {
-            printf("FAILED\r\n");
-            printf("Error: backup creation failed.\r\n");
-            return -1;
-        }
-        printf("OK\r\n");
+            return UBP_ST_BACKUP_FAIL;
     }
 
-    /* 进入准备阶段: 之后的任何失败由 Restart() 尝试回滚 */
+    /* 进入准备阶段: 之后任何失败触发 FailAndRecover */
     s_prepared = 1;
-
-    printf("Invalidating old metadata...");
     if (Flash_InvalidateMeta() != FLASH_OK)
-    {
-        printf("FAILED\r\n");
-        return -1;
-    }
-    printf("OK\r\n");
-
-    printf("Erasing APP region...");
-    if (Flash_EraseApp() != FLASH_OK)
-    {
-        printf("FAILED\r\n");
-        return -1;
-    }
-    printf("OK\r\nReceiving ");
-
-    /* 验签/备份/擦除期间发送端可能反复重传首包, 缓冲区里只剩重复帧或
-     * 半帧。等线路空闲后丢弃这些残留并清溢出标志, 再返回让 YMODEM 发 ACK */
-    Usart_SyncRxIdle(20);
+        return UBP_ST_META_FAIL;
+    if (Flash_EraseAppForSize(m.size) != FLASH_OK)
+        return UBP_ST_ERASE_FAIL;
 
     s_manifest = m;
-    memcpy(s_signature, sig, FW_SIGNATURE_SIZE);
-    s_app_written = 0;
+    memcpy(s_hdr, hdr, FW_PACKAGE_HEADER);
+    s_hdr_valid = 1;
+    s_pkg_size  = m.size + FW_PACKAGE_HEADER;
+    s_offset    = FW_PACKAGE_HEADER;
+    s_up_state  = UP_RECV;
     Led_Set(LED_BLINK_FAST);
-    return 0;
+    return UBP_ST_OK;
 }
 
-/* ======================== YMODEM 回调 ======================== */
-
-static int OnHeader(const char *name, uint32_t size)
+static void HandleBegin(const ubp_frame_t *f)
 {
-    const char *base = BaseName(name);
+    uint16_t flags = 0;
+    uint8_t st;
 
-    if (IsHexFile(base))
+    if (f->len < FW_PACKAGE_HEADER)
     {
-        printf("\r\nError: HEX files are not supported. Send App.signed.bin.\r\n");
-        return -1;
-    }
-
-    /* 包总大小 = APP 字节数 + manifest/签名头 */
-    if (size <= FW_PACKAGE_HEADER || size > (APP_SIZE + FW_PACKAGE_HEADER))
-    {
-        printf("\r\nError: signed package size %lu out of range (max %lu).\r\n",
-               (unsigned long)size,
-               (unsigned long)(APP_SIZE + FW_PACKAGE_HEADER));
-        return -1;
-    }
-
-    s_pkg_size    = size;
-    s_pkg_off     = 0;
-    s_app_written = 0;
-    s_prepared    = 0;
-
-    printf("\r\nFile   : %s\r\n", base);
-    return 0;
-}
-
-/* 文件头已 ACK, 准备动作推迟到收到包首 300B 并验签之后 */
-static int OnPrepare(void)
-{
-    return 0;
-}
-
-static int OnData(const uint8_t *data, uint16_t len)
-{
-    uint32_t i = 0;
-
-    while (i < len && s_pkg_off < s_pkg_size)
-    {
-        if (!s_prepared)
-        {
-            uint32_t need = FW_PACKAGE_HEADER - s_pkg_off;
-            uint32_t take = (uint32_t)len - i;
-
-            if (take > need)
-                take = need;
-            memcpy(&s_hdr_buf[s_pkg_off], &data[i], take);
-            s_pkg_off += take;
-            i += take;
-
-            if (s_pkg_off == FW_PACKAGE_HEADER)
-            {
-                if (PreparePackage() != 0)
-                    return -1;
-            }
-        }
-        else
-        {
-            uint32_t app_remain = s_manifest.size - s_app_written;
-            uint32_t pkg_remain = s_pkg_size - s_pkg_off;
-            uint32_t take = (uint32_t)len - i;
-
-            if (take > app_remain)
-                take = app_remain;
-            if (take > pkg_remain)
-                take = pkg_remain;
-            if (take == 0)
-                break;
-
-            if (Flash_Write(APP_ADDR + s_app_written, &data[i], take) != FLASH_OK)
-            {
-                printf("\r\nError: flash write failed.\r\n");
-                return -1;
-            }
-            s_app_written += take;
-            s_pkg_off     += take;
-            i += take;
-        }
-    }
-
-    /* 包尾填充字节 (s_pkg_off 已到 s_pkg_size) 直接忽略 */
-    return 0;
-}
-
-static void OnAbort(const char *reason)
-{
-    printf("\r\nAborted: %s\r\n", reason);
-}
-
-/* 会话是否已越过"等待文件头"阶段: 只有受理了文件头才会进入这三个状态 */
-static uint8_t SessionStarted(void)
-{
-    ymodem_state_t st = ymodem_state();
-
-    return (st == YMODEM_RX_DATA || st == YMODEM_WAIT_EOT || st == YMODEM_DONE);
-}
-
-/* ======================== 升级流程 ======================== */
-
-/* 回到等待状态。若已进入准备阶段 (旧 APP 已被擦除), 先尝试用备份
- * 自动恢复旧固件并复位; 无备份或恢复失败才继续等待重新上传 */
-static void Restart(void)
-{
-    if (s_prepared)
-    {
-        printf("\r\nUpdate failed, restoring backup...\r\n");
-        if (Boot_RestoreBackupAndReset())
-            return;   /* 正常路径不返回 (复位回旧 APP) */
-        printf("Restore failed, staying in recovery mode.\r\n");
-    }
-
-    s_prepared    = 0;
-    s_pkg_off     = 0;
-    s_app_written = 0;
-
-    Led_Set(LED_BLINK_SLOW);   /* 回到等待状态, 恢复慢闪指示 */
-    printf("\r\nRestarting receiver, waiting for YMODEM...\r\n");
-    ymodem_stop();
-    Usart_FlushRx();   /* 丢弃残留脏数据, 避免污染新会话 (如 0x18 误判中止) */
-    ymodem_start();
-    s_state = UPDATER_WAITING;
-}
-
-/* 传输完成: 核对大小 + SHA-256 摘要, 成功后保存元数据并延时复位 */
-static void Finalize(void)
-{
-    fw_meta_t meta;
-    uint8_t   digest[32];
-
-    printf("done.\r\n");
-
-    if (s_app_written != s_manifest.size || s_pkg_off != s_pkg_size)
-    {
-        printf("Error: package incomplete (%lu != %lu).\r\n",
-               (unsigned long)s_app_written,
-               (unsigned long)s_manifest.size);
-        Restart();
+        SendResp(UBP_CMD_BEGIN, UBP_ST_BAD_PARAM, f->seq, NULL, 0);
         return;
     }
 
-    printf("Calculating SHA-256...");
+    if (f->len >= FW_PACKAGE_HEADER + 2u)
+        flags = GetLe16(&f->payload[FW_PACKAGE_HEADER]);
+
+    /* 同包续传: 会话仍在 UP_RECV 且包首 300B 完全一致 -> 直接告知续传偏移 */
+    if (s_up_state == UP_RECV && s_hdr_valid &&
+        memcmp(s_hdr, f->payload, FW_PACKAGE_HEADER) == 0)
+    {
+        s_last_tick = NowMs();
+        SendOffset(UBP_CMD_BEGIN, UBP_ST_OK, f->seq, s_offset);
+        return;
+    }
+
+    /* DONE 阶段不允许重开 BEGIN (防止复位前擦除刚提交的新固件) */
+    if (s_up_state == UP_DONE)
+    {
+        SendResp(UBP_CMD_BEGIN, UBP_ST_BAD_STATE, f->seq, NULL, 0);
+        return;
+    }
+
+    st = PrepareFreshSession(f->payload, flags);
+    if (st != UBP_ST_OK)
+    {
+        SendResp(UBP_CMD_BEGIN, st, f->seq, NULL, 0);
+        if (s_prepared)
+            FailAndRecover();
+        return;
+    }
+
+    s_last_tick = NowMs();
+    SendOffset(UBP_CMD_BEGIN, UBP_ST_OK, f->seq, s_offset);
+}
+
+static void HandleData(const ubp_frame_t *f)
+{
+    uint32_t off;
+    uint32_t data_len;
+
+    if (s_up_state != UP_RECV)
+    {
+        SendResp(UBP_CMD_DATA, UBP_ST_BAD_STATE, f->seq, NULL, 0);
+        return;
+    }
+
+    s_last_tick = NowMs();
+
+    if (f->len <= 4u)
+    {
+        SendOffset(UBP_CMD_DATA, UBP_ST_BAD_PARAM, f->seq, s_offset);
+        return;
+    }
+
+    off      = GetLe32(f->payload);
+    data_len = (uint32_t)(f->len - 4u);
+
+    /* 越界 / 相对 APP 未 4 字节对齐: 拒绝写入并告知当前期望偏移 */
+    if (off < FW_PACKAGE_HEADER || off > s_pkg_size ||
+        ((off - FW_PACKAGE_HEADER) & 3u) != 0u)
+    {
+        SendOffset(UBP_CMD_DATA, UBP_ST_BAD_PARAM, f->seq, s_offset);
+        return;
+    }
+
+    if (off != s_offset)
+    {
+        /* 重复已确认区间 (off < s_offset) 或前序帧丢失造成空洞 (off > s_offset):
+         * 统一回累积确认位置, 发送端据此去重或从空洞起点重发 */
+        SendOffset(UBP_CMD_DATA, UBP_ST_OK, f->seq, s_offset);
+        return;
+    }
+
+    {
+        uint32_t pkg_remain = s_pkg_size - off;
+        uint32_t app_off    = off - FW_PACKAGE_HEADER;
+        uint32_t take       = data_len;
+        uint32_t app_remain = (app_off < s_manifest.size)
+                            ? (s_manifest.size - app_off) : 0u;
+
+        if (take > pkg_remain)
+            take = pkg_remain;
+        if (take > app_remain)
+            take = app_remain;
+
+        if (take > 0u)
+        {
+            flash_err_t ferr = Flash_Write(APP_ADDR + app_off, &f->payload[4], take);
+            if (ferr == FLASH_ERR_PARAM)
+            {
+                SendOffset(UBP_CMD_DATA, UBP_ST_BAD_PARAM, f->seq, s_offset);
+                return;
+            }
+            if (ferr != FLASH_OK)
+            {
+                SendOffset(UBP_CMD_DATA, UBP_ST_WRITE_FAIL, f->seq, s_offset);
+                Usart_WaitTxIdle();
+                FailAndRecover();
+                return;
+            }
+            s_offset += take;
+        }
+    }
+
+    SendOffset(UBP_CMD_DATA, UBP_ST_OK, f->seq, s_offset);
+}
+
+static void HandleEnd(const ubp_frame_t *f)
+{
+    fw_meta_t meta;
+    uint8_t digest[32];
+
+    if (s_up_state != UP_RECV)
+    {
+        SendResp(UBP_CMD_END, UBP_ST_BAD_STATE, f->seq, NULL, 0);
+        return;
+    }
+
+    /* 未收齐时回当前偏移, 发送端补发剩余字节后重发 END 即可 */
+    if (s_offset != s_pkg_size)
+    {
+        SendOffset(UBP_CMD_END, UBP_ST_BAD_STATE, f->seq, s_offset);
+        return;
+    }
+
+    s_last_tick = NowMs();
     Flash_CalcAppSha256(s_manifest.size, digest);
     if (memcmp(digest, s_manifest.sha256, 32) != 0)
     {
-        printf("FAILED\r\nError: firmware digest mismatch.\r\n");
-        Restart();
+        SendResp(UBP_CMD_END, UBP_ST_HASH_FAIL, f->seq, NULL, 0);
+        FailAndRecover();
         return;
     }
-    printf("OK\r\n");
 
-    printf("Saving metadata...");
     memset(&meta, 0, sizeof(meta));
     meta.manifest = s_manifest;
-    memcpy(meta.signature, s_signature, FW_SIGNATURE_SIZE);
-    meta.meta_crc32 = 0;
+    memcpy(meta.signature, &s_hdr[FW_MANIFEST_SIZE], FW_SIGNATURE_SIZE);
 
     if (Flash_SaveMeta(&meta) != FLASH_OK)
     {
-        printf("FAILED\r\n");
-        Restart();
+        SendResp(UBP_CMD_END, UBP_ST_META_FAIL, f->seq, NULL, 0);
+        FailAndRecover();
         return;
     }
-    printf("OK\r\n");
 
-    s_prepared = 0;
-
-    /* 升级成功: 固件已被校验与提交, Fault 计数失去意义, 复位前清零。
-     * 备份镜像保留为上一版可回退固件, 直到下次升级覆盖或发生回滚 */
+    /* 元数据已提交, 此后不再因任何异常回滚。payload[0] bit0=1 时留在 BL */
+    s_prepared    = 0;
+    s_up_state    = UP_DONE;
+    s_done_tick   = NowMs();
+    s_auto_reboot = (uint8_t)((f->len >= 1u && (f->payload[0] & 0x01u) != 0u) ? 0u : 1u);
     Boot_ClearFaultResets();
-
-    printf("\r\nUpdate success! Rebooting to APP in %d s...\r\n",
-           BOOT_JUMP_DELAY_MS / 1000);
     Led_Set(LED_ON);
 
-    s_done_tick = Systick_GetTick();
-    s_state     = UPDATER_SUCCESS;
+    SendResp(UBP_CMD_END, UBP_ST_OK, f->seq, NULL, 0);
+}
+
+static void HandleSetBaud(const ubp_frame_t *f)
+{
+    uint32_t baud;
+
+    if (f->len < 4u)
+    {
+        SendResp(UBP_CMD_SET_BAUD, UBP_ST_BAD_PARAM, f->seq, NULL, 0);
+        return;
+    }
+
+    baud = GetLe32(f->payload);
+    if (baud < 4800u || baud > 2000000u)
+    {
+        SendResp(UBP_CMD_SET_BAUD, UBP_ST_BAD_PARAM, f->seq, NULL, 0);
+        return;
+    }
+
+    /* 先在当前波特率把响应完整发出去, 再切换硬件波特率 */
+    SendResp(UBP_CMD_SET_BAUD, UBP_ST_OK, f->seq, NULL, 0);
+    Usart_WaitTxIdle();
+
+    Usart_SetBaudrate(baud);
+    ubp_parser_reset(&s_parser);
+    s_last_tick = NowMs();
+
+    if (baud == BOOT_DEFAULT_BAUD)
+        s_baud_fallback_en = 0;
+    else
+    {
+        s_baud_fallback_en   = 1;
+        s_baud_change_tick   = NowMs();
+    }
+}
+
+static void HandleRollback(const ubp_frame_t *f)
+{
+    if (!Flash_IsBackupValid())
+    {
+        SendResp(UBP_CMD_ROLLBACK, UBP_ST_NO_BACKUP, f->seq, NULL, 0);
+        return;
+    }
+
+    SendResp(UBP_CMD_ROLLBACK, UBP_ST_OK, f->seq, NULL, 0);
+    Usart_WaitTxIdle();
+
+    /* 恢复备份成功后复位, 不返回 */
+    (void)Boot_RestoreBackupAndReset();
+}
+
+static void Dispatch(const ubp_frame_t *f)
+{
+    /* 收到任何 CRC 正确的帧说明当前波特率链路可用, 取消回退保护 */
+    s_baud_fallback_en = 0;
+    s_last_tick = NowMs();
+
+    switch (f->cmd)
+    {
+    case UBP_CMD_PING:
+        HandlePing(f);
+        break;
+
+    case UBP_CMD_BEGIN:
+        HandleBegin(f);
+        break;
+
+    case UBP_CMD_DATA:
+        HandleData(f);
+        break;
+
+    case UBP_CMD_END:
+        HandleEnd(f);
+        break;
+
+    case UBP_CMD_SET_BAUD:
+        HandleSetBaud(f);
+        break;
+
+    case UBP_CMD_ROLLBACK:
+        HandleRollback(f);
+        break;
+
+    case UBP_CMD_ABORT:
+        SendResp(UBP_CMD_ABORT, UBP_ST_OK, f->seq, NULL, 0);
+        Usart_WaitTxIdle();
+        FailAndRecover();
+        break;
+
+    case UBP_CMD_REBOOT:
+        SendResp(UBP_CMD_REBOOT, UBP_ST_OK, f->seq, NULL, 0);
+        DoSystemResetNow();
+        break;
+
+    default:
+        SendResp(f->cmd, UBP_ST_BAD_CMD, f->seq, NULL, 0);
+        break;
+    }
 }
 
 /* ======================== 公开接口 ======================== */
 
 void Updater_Init(void)
 {
-    static const ymodem_callbacks_t callbacks = {
-        .send        = YmodemSend,
-        .on_header   = OnHeader,
-        .on_prepare  = OnPrepare,
-        .on_data     = OnData,
-        .on_complete = NULL,    /* 完成逻辑在 Updater_Process 中处理 */
-        .on_abort    = OnAbort,
-    };
-
-    ymodem_init(&callbacks);
-    s_state = UPDATER_WAITING;
+    s_up_state         = UP_IDLE;
+    s_prepared         = 0;
+    s_hdr_valid        = 0;
+    s_baud_fallback_en = 0;
+    ubp_parser_reset(&s_parser);
 }
 
-void Updater_Begin(void)
+void Updater_Begin(uint32_t init_baud)
 {
-    s_state       = UPDATER_WAITING;
-    s_prepared    = 0;
-    s_pkg_off     = 0;
-    s_app_written = 0;
+    Usart_FlushRx();
+    ubp_parser_reset(&s_parser);
+    s_last_tick = NowMs();
 
-    Usart_FlushRx();   /* 丢弃上电/上次会话残留的 RX 脏数据 */
-    ymodem_start();
+    if (init_baud != 0u && init_baud != BOOT_DEFAULT_BAUD)
+    {
+        s_baud_fallback_en = 1;
+        s_baud_change_tick = NowMs();
+    }
 }
 
 void Updater_Process(void)
 {
     uint8_t byte;
+    ubp_frame_t frame;
+    int r;
 
-    /* 0. RX 缓冲溢出检测 (仅接收相关状态): DMA 已绕过未读数据
-     *    (如发送端不等 'C' 在擦除期间硬冲), 缓冲内容不可信, 重启
-     *    接收会话。SUCCESS 阶段的残留垃圾不重新开放会话,
-     *    避免刚提交的固件被新会话擦除 */
-    if ((s_state == UPDATER_WAITING || s_state == UPDATER_RECEIVING) &&
-        Usart_TakeRxOverflow())
+    /* DONE 倒计时结束: 受控复位进入新 APP (手动重启模式下继续处理串口命令) */
+    if (s_up_state == UP_DONE)
     {
-        printf("\r\nRX buffer overflow, restarting receiver...\r\n");
-        Restart();
+        if (s_auto_reboot)
+        {
+            if ((NowMs() - s_done_tick) >= BOOT_JUMP_DELAY_MS)
+                Boot_ResetAfterUpdate();
+            return;
+        }
+    }
+
+    /* 非默认波特率回退保护 */
+    if (s_baud_fallback_en &&
+        (NowMs() - s_baud_change_tick) >= BOOT_BAUD_FALLBACK_MS)
+    {
+        s_baud_fallback_en = 0;
+        Usart_SetBaudrate(BOOT_DEFAULT_BAUD);
+        ubp_parser_reset(&s_parser);
+        s_last_tick = NowMs();
+    }
+
+    /* 会话空闲超时: 已进入擦写阶段的会话超时后回滚保护旧固件 */
+    if (s_up_state == UP_RECV && !s_baud_fallback_en &&
+        WindowIdleElapsed(BOOT_SESSION_TIMEOUT_MS))
+    {
+        FailAndRecover();
         return;
     }
 
-    /* 1. 灌入串口数据 (ReadByte 内部已含可用字节更新与溢出检测) */
-    while (Usart_ReadByte(&byte) == 0)
-        ymodem_feed(byte);
-
-    /* 2. 状态机推进 */
-    switch (s_state)
+    /* RX DMA 溢出: 缓冲数据可能已被覆盖, 丢弃本次帧并提示发送端重发 */
+    if (Usart_TakeRxOverflow())
     {
-    case UPDATER_WAITING:
-        if (ymodem_state() == YMODEM_ABORTED)
-            Restart();   /* 文件头被拒 / 发送端中止 -> 重启接收 */
-        else if (SessionStarted())
-            s_state = UPDATER_RECEIVING;   /* 文件头已受理 */
-        break;
+        ubp_parser_reset(&s_parser);
+        Usart_FlushRx();
+    }
 
-    case UPDATER_RECEIVING:
-        if (ymodem_state() == YMODEM_DONE)
-            Finalize();
-        else if (ymodem_state() == YMODEM_ABORTED)
-            Restart();
-        break;
-
-    case UPDATER_SUCCESS:
-        if ((Systick_GetTick() - s_done_tick) >= BOOT_JUMP_DELAY_MS)
-            Boot_ResetAfterUpdate();
-        break;
-
-    default:
-        break;
+    while (Usart_ReadByte(&byte) == 0)
+    {
+        r = ubp_parser_feed(&s_parser, byte, &frame);
+        if (r == 1)
+        {
+            Dispatch(&frame);
+            if (s_up_state == UP_DONE && s_auto_reboot)
+                return;
+        }
+        else if (r == -1)
+        {
+            /* CRC 错误: 回 BAD_CRC (携带原 seq 便于上位机定位重传) */
+            SendResp(frame.cmd, UBP_ST_BAD_CRC, frame.seq, NULL, 0);
+        }
     }
 }

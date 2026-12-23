@@ -10,6 +10,9 @@
 /* 读取并清除 APP 的一次性升级请求 */
 uint8_t Boot_TakeAppRequest(void);
 
+/* 读取并清除 APP 重入时指定的初始波特率 (无请求或非法时返回 0) */
+uint32_t Boot_TakeInitialBaud(void);
+
 /* 检测启动阶段是否持续按住升级按键 */
 uint8_t Boot_IsUpdateKeyHeld(void);
 

@@ -1,9 +1,8 @@
 /* ================================================================== *
  * APP 演示固件入口
- * 功能: 启动打印版本; LED 心跳 (每 2 s 翻转, 完整周期 4 s); 长按 USER 键 1.5s 通过
- * boot_api 请求重入 Bootloader 进入 YMODEM 升级模式 (保留的软件
- * 重入 API 演示); 稳定运行 5 s 后通过 boot_api 上报健康, 清零
- * Bootloader 的 Fault 计数。
+ * 功能: 启动打印版本; LED 心跳 (每 2 s 翻转, 完整周期 4 s); 长按 USER 键 1.5s 或
+ * 串口收到唤醒序列 "UBPENTER" 时通过 boot_api 请求重入 Bootloader 进入 UBP
+ * 升级模式; 稳定运行 5 s 后通过 boot_api 上报健康, 清零 Fault 计数。
  *
  * 板级测试宏 (默认关闭, 在工程预处理宏中定义):
  *   APP_TEST_FAULT_BEFORE_HEALTHY - 健康上报前经 Boot_ReportFaultReset()
@@ -47,6 +46,8 @@ int main(void)
     uint32_t press_tick = 0;
     uint32_t run_tick;
     uint8_t  healthy_reported = 0;
+    uint8_t  wake_idx = 0;
+    uint8_t  b;
 
     /* 向量表偏移: Bootloader 跳转到此, 中断必须使用 APP 向量表 */
     SCB->VTOR = APP_ADDR;
@@ -86,8 +87,29 @@ int main(void)
             printf("APP healthy reported\r\n");
         }
 
+        /* 串口唤醒序列 "UBPENTER": 连续匹配 8 字节后请求重入 Bootloader,
+         * 便于上位机免按键直接发起升级。波特率由上位机在 BL 下协商 */
+        while (Usart_ReadByte(&b) == 0)
+        {
+            if (b == (uint8_t)BOOT_WAKEUP_SEQ[wake_idx])
+            {
+                wake_idx++;
+                if (wake_idx >= BOOT_WAKEUP_LEN)
+                {
+                    Usart_WaitTxIdle();
+                    printf("\r\nRebooting to bootloader...\r\n");
+                    Usart_DeInit();
+                    Boot_RequestBootloader();   /* 不返回 */
+                }
+            }
+            else
+            {
+                wake_idx = (b == (uint8_t)BOOT_WAKEUP_SEQ[0]) ? 1u : 0u;
+            }
+        }
+
         /* 长按 USER 键 (PC13) 1.5s -> 请求重入 Bootloader 升级模式:
-         * 写 BKP 魔数后系统复位, Bootloader 检测到魔数进入 YMODEM。
+         * 写 BKP 魔数后系统复位, Bootloader 检测到魔数进入升级模式。
          * 短按不动作, 防止误触; 长按期间 LED 快闪给出提示 */
         if (Key_GetEvent())
             press_tick = Systick_GetTick();

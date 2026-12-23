@@ -1,6 +1,6 @@
 #include "boot_pubkey.h"
 
-/* RSA-2048 公钥常量，由 tools/fw_sign.py keygen 生成，勿手工修改 */
+/* RSA-2048 公钥常量，由 tools/bl.py keygen 生成，勿手工修改 */
 const uint32_t g_boot_pubkey_n[64] = {
     0x1D253BB3u, 0xCE61B3DEu, 0x7454A3C8u, 0x57B705D8u,
     0x8E0BA18Fu, 0x5AC215FBu, 0x5C2EBDD7u, 0xA12ECC39u,

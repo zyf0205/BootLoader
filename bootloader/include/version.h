@@ -3,10 +3,10 @@
 
 /* ================================================================== *
  * Bootloader 版本信息
- * 协议: YMODEM
+ * 协议: UBP v1
  * ================================================================== */
 
-#define BL_VERSION_MAJOR    4
+#define BL_VERSION_MAJOR    5
 #define BL_VERSION_MINOR    0
 #define BL_VERSION_PATCH    0
 

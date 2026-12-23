@@ -4,13 +4,12 @@
 /* ================================================================== *
  * Bootloader <-> APP 交互接口
  *
- * 使用方式: APP 工程将该头文件加入 include 路径,
- * 在需要进入升级模式时调用 Boot_RequestBootloader()。
- *
- * 原理:
- *   1. 将魔数及其反码写入两个备份寄存器
- *   2. 触发软件复位
- *   3. Bootloader 启动后检测到魔数, 清除并进入升级模式
+ * 使用方式: APP 工程将该头文件加入 include 路径:
+ *   - 需要进入升级模式时调用 Boot_RequestBootloader() 或
+ *     Boot_RequestBootloaderBaud(baud);
+ *   - 或在串口收到唤醒序列 "UBPENTER" (8 字节, 不含引号) 时调用
+ *     Boot_RequestBootloader(), 上位机 upgrade 命令可免按键自动重入;
+ *   - APP 稳定运行后调用 Boot_ReportHealthy() 清零异常复位计数。
  * ================================================================== */
 
 #include "stm32f4xx.h"
@@ -20,6 +19,9 @@
 #define BOOT_BKP_REG         RTC->BKP1R
 #define BOOT_BKP_INV_REG     RTC->BKP2R
 
+/* 重入时指定的初始波特率 (0 或超出范围表示使用默认 115200) */
+#define BOOT_BKP_BAUD_REG    RTC->BKP5R
+
 /* HardFault 循环保护计数器 (与 Bootloader 共享, RTC 备份域跨复位保持) */
 #define BOOT_BKP_FAULT_REG   RTC->BKP4R
 
@@ -27,13 +29,17 @@
 #define BOOT_APP_BASE_ADDR     0x08008000    /* APP 起始地址 (Sector 2) */
 #define BOOT_APP_MAX_SIZE      0x38000       /* APP 最大 224KB (Sector 2-5) */
 
+/* APP 串口升级唤醒序列 (8 字节 ASCII, 收到后调用 Boot_RequestBootloader) */
+#define BOOT_WAKEUP_SEQ        "UBPENTER"
+#define BOOT_WAKEUP_LEN        8
+
 /**
- * @brief  请求重入 Bootloader (永不返回, 直接复位)
+ * @brief  请求重入 Bootloader 并指定初始波特率 (永不返回, 直接复位)
  *
  * 注意: 调用前应确保外设处于安全状态 (如关闭中断),
  * 若希望复位后不丢数据, 可将数据写入备份域。
  */
-static inline void Boot_RequestBootloader(void)
+static inline void Boot_RequestBootloaderBaud(uint32_t baud)
 {
     __disable_irq();
 
@@ -41,6 +47,7 @@ static inline void Boot_RequestBootloader(void)
     RCC->APB1ENR |= RCC_APB1ENR_PWREN;
     PWR->CR |= PWR_CR_DBP;
 
+    BOOT_BKP_BAUD_REG = baud;
     BOOT_BKP_REG = BOOT_REQUEST_MAGIC;
     BOOT_BKP_INV_REG = ~BOOT_REQUEST_MAGIC;
 
@@ -48,6 +55,18 @@ static inline void Boot_RequestBootloader(void)
 
     __DSB();
     NVIC_SystemReset();
+
+    while (1)
+    {
+    }
+}
+
+/**
+ * @brief  以默认波特率 (115200) 请求重入 Bootloader (不返回)
+ */
+static inline void Boot_RequestBootloader(void)
+{
+    Boot_RequestBootloaderBaud(0u);
 }
 
 /**
@@ -74,6 +93,10 @@ static inline void Boot_ReportFaultReset(void)
 
     __DSB();
     NVIC_SystemReset();
+
+    while (1)
+    {
+    }
 }
 
 /**

@@ -209,6 +209,41 @@ void Usart_WaitTxIdle(void)
     }
 }
 
+void Usart_SetBaudrate(uint32_t baud)
+{
+    USART_InitTypeDef usart;
+
+    if (baud < 4800u || baud > 2000000u)
+        return;
+
+    Usart_WaitTxIdle();
+
+    DMA_Cmd(RX_DMA_STREAM, DISABLE);
+    while (DMA_GetCmdStatus(RX_DMA_STREAM) != DISABLE)
+    {
+    }
+    USART_DMACmd(CONSOLE_USART, USART_DMAReq_Rx, DISABLE);
+    USART_Cmd(CONSOLE_USART, DISABLE);
+
+    usart.USART_BaudRate            = baud;
+    usart.USART_WordLength          = USART_WordLength_8b;
+    usart.USART_StopBits            = USART_StopBits_1;
+    usart.USART_Parity              = USART_Parity_No;
+    usart.USART_HardwareFlowControl = USART_HardwareFlowControl_None;
+    usart.USART_Mode                = USART_Mode_Rx | USART_Mode_Tx;
+    USART_Init(CONSOLE_USART, &usart);
+
+    DMA_ClearFlag(RX_DMA_STREAM, DMA_FLAG_TCIF2 | DMA_FLAG_HTIF2 |
+                                  DMA_FLAG_TEIF2 | DMA_FLAG_DMEIF2 |
+                                  DMA_FLAG_FEIF2);
+    DMA_SetCurrDataCounter(RX_DMA_STREAM, USART_RX_BUF_SIZE);
+    DMA_Cmd(RX_DMA_STREAM, ENABLE);
+    USART_DMACmd(CONSOLE_USART, USART_DMAReq_Rx, ENABLE);
+    USART_Cmd(CONSOLE_USART, ENABLE);
+
+    Usart_FlushRx();
+}
+
 void Usart_DeInit(void)
 {
     DMA_Cmd(RX_DMA_STREAM, DISABLE);

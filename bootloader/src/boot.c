@@ -11,10 +11,11 @@
 /* ================================================================== *
  * 启动决策执行层
  *
- * 跨复位状态全部存放在 RTC 备份域寄存器 (VBAT 供电, 软件复位不清零):
+ * 跨复位状态全部存放在 RTC 备份域寄存器 (软件复位不清零):
  *   BKP1R/BKP2R - APP 升级请求魔数 + 反码
  *   BKP3R       - 升级完成后的受控复位标志 (仅跳过一次按键检测)
  *   BKP4R       - 连续内核异常复位计数 (BL 自身 + APP 经 boot_api 上报)
+ *   BKP5R       - APP 重入时指定的初始波特率
  * 写备份域前需开 PWR 时钟并置 DBP 解除写保护, 下同。
  * ================================================================== */
 
@@ -38,6 +39,23 @@ uint8_t Boot_TakeAppRequest(void)
 
     PWR->CR &= ~PWR_CR_DBP;
     return requested;
+}
+
+uint32_t Boot_TakeInitialBaud(void)
+{
+    uint32_t baud;
+
+    RCC->APB1ENR |= RCC_APB1ENR_PWREN;
+    PWR->CR |= PWR_CR_DBP;
+
+    baud = RTC->BKP5R;
+    RTC->BKP5R = 0;
+
+    PWR->CR &= ~PWR_CR_DBP;
+
+    if (baud < 4800u || baud > 2000000u)
+        return 0;
+    return baud;
 }
 
 uint8_t Boot_IsUpdateKeyHeld(void)
