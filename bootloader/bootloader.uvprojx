@@ -407,7 +407,7 @@
         <Group>
           <GroupName>Protocols</GroupName>
           <Files>
-            <File><FileName>ymodem.c</FileName><FileType>1</FileType><FilePath>src/ymodem.c</FilePath></File>
+            <File><FileName>ubp.c</FileName><FileType>1</FileType><FilePath>src/ubp.c</FilePath></File>
             <File><FileName>crc16.c</FileName><FileType>1</FileType><FilePath>src/crc16.c</FilePath></File>
           </Files>
         </Group>

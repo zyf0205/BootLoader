@@ -28,7 +28,7 @@ virtualFolder:
       folders: []
     - name: Protocols
       files:
-        - path: src/ymodem.c
+        - path: src/ubp.c
         - path: src/crc16.c
       folders: []
     - name: App
