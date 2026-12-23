@@ -18,6 +18,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <setjmp.h>
+#include <process.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -118,8 +119,6 @@ static void HwPushByte(uint8_t b)
 
 
 
-#include <process.h>
-
 static void CheckControlFile(void)
 {
     FILE *f;
@@ -136,15 +135,16 @@ static void CheckControlFile(void)
     remove(g_ctrl_path);
 }
 
-static unsigned __stdcall MonitorThread(LPVOID arg)
+static void PollTestState(void)
 {
-    (void)arg;
-    for (;;) {
+    static uint32_t last_poll;
+    uint32_t now = g_now_ms;
+
+    if (now - last_poll >= 150u) {
+        last_poll = now;
         CheckControlFile();
         WriteStateFile();
-        Sleep(150);
     }
-    return 0;
 }
 
 static DWORD WINAPI HardwareThread(LPVOID arg)
@@ -405,18 +405,11 @@ int Sim_Printf(const char *fmt, ...)
     return n;
 }
 
-uint16_t Usart_RxAvailable(void)
-{
-    uint32_t n;
-    EnterCriticalSection(&g_uart_cs);
-    n = s_q_count;
-    LeaveCriticalSection(&g_uart_cs);
-    return (uint16_t)n;
-}
-
 uint8_t Usart_ReadByte(uint8_t *byte)
 {
     uint8_t ok = 1;
+    /* 主线程在帧处理之间采样，避免状态探测与固件争用 CRC32 累加器。 */
+    PollTestState();
     EnterCriticalSection(&g_uart_cs);
     if (s_q_count > 0) {
         *byte = s_rx_buf[s_q_rd];
@@ -435,25 +428,6 @@ void Usart_FlushRx(void)
     s_q_rd = 0;
     g_rx_ovf = 0;
     LeaveCriticalSection(&g_uart_cs);
-}
-
-void Usart_SyncRxIdle(uint32_t idle_ms)
-{
-    uint32_t last = Usart_RxAvailable();
-    uint32_t start = g_now_ms;
-    uint32_t idle_start = start;
-    while ((g_now_ms - idle_start) < idle_ms && (g_now_ms - start) < 500u) {
-        uint32_t cur;
-        EnterCriticalSection(&g_uart_cs);
-        cur = s_q_count;
-        LeaveCriticalSection(&g_uart_cs);
-        if (cur != last) {
-            last = cur;
-            idle_start = g_now_ms;
-        }
-        Sleep(1);
-    }
-    Usart_FlushRx();
 }
 
 uint8_t Usart_TakeRxOverflow(void)
@@ -589,7 +563,6 @@ int main(int argc, char **argv)
 
     srand(12345);
     _beginthreadex(NULL, 0, (unsigned (__stdcall *)(void *))HardwareThread, NULL, 0, NULL);
-    _beginthreadex(NULL, 0, MonitorThread, NULL, 0, NULL);
 
     /* 仿真主循环:
      * BL main 是 while(1) 死循环; 复位通过 NVIC_SystemReset longjmp(g_bl_jmp, 1)。

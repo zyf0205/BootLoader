@@ -54,8 +54,7 @@ static uint32_t s_offset = 0;           /* 下一个期望的包字节偏移 */
 static uint32_t s_last_tick = 0;        /* 最近一次活动时刻 */
 static uint32_t s_done_tick = 0;        /* 进入 DONE 的时刻 */
 
-static uint8_t  s_baud_fallback_en = 0; /* 非默认波特率待确认标志 */
-static uint32_t s_baud_change_tick = 0;
+static uint8_t  s_nondefault_baud = 0; /* 当前串口是否使用非默认波特率 */
 
 /* 响应发送缓冲 (8B 头 + 16B payload + 2B CRC, 所有响应均不超过 16B payload) */
 static uint8_t  s_tx_buf[UBP_HDR_SIZE + 32u + UBP_CRC_SIZE];
@@ -244,7 +243,6 @@ static void HandleBegin(const ubp_frame_t *f)
     if (s_up_state == UP_RECV && s_hdr_valid &&
         memcmp(s_hdr, f->payload, FW_PACKAGE_HEADER) == 0)
     {
-        s_last_tick = NowMs();
         SendOffset(UBP_CMD_BEGIN, UBP_ST_OK, f->seq, s_offset);
         return;
     }
@@ -265,7 +263,6 @@ static void HandleBegin(const ubp_frame_t *f)
         return;
     }
 
-    s_last_tick = NowMs();
     SendOffset(UBP_CMD_BEGIN, UBP_ST_OK, f->seq, s_offset);
 }
 
@@ -279,8 +276,6 @@ static void HandleData(const ubp_frame_t *f)
         SendResp(UBP_CMD_DATA, UBP_ST_BAD_STATE, f->seq, NULL, 0);
         return;
     }
-
-    s_last_tick = NowMs();
 
     if (f->len <= 4u)
     {
@@ -359,7 +354,6 @@ static void HandleEnd(const ubp_frame_t *f)
         return;
     }
 
-    s_last_tick = NowMs();
     Flash_CalcAppSha256(s_manifest.size, digest);
     if (memcmp(digest, s_manifest.sha256, 32) != 0)
     {
@@ -413,15 +407,7 @@ static void HandleSetBaud(const ubp_frame_t *f)
 
     Usart_SetBaudrate(baud);
     ubp_parser_reset(&s_parser);
-    s_last_tick = NowMs();
-
-    if (baud == BOOT_DEFAULT_BAUD)
-        s_baud_fallback_en = 0;
-    else
-    {
-        s_baud_fallback_en   = 1;
-        s_baud_change_tick   = NowMs();
-    }
+    s_nondefault_baud = (baud != BOOT_DEFAULT_BAUD);
 }
 
 static void HandleRollback(const ubp_frame_t *f)
@@ -441,10 +427,6 @@ static void HandleRollback(const ubp_frame_t *f)
 
 static void Dispatch(const ubp_frame_t *f)
 {
-    /* 收到任何 CRC 正确的帧说明当前波特率链路可用, 取消回退保护 */
-    s_baud_fallback_en = 0;
-    s_last_tick = NowMs();
-
     switch (f->cmd)
     {
     case UBP_CMD_PING:
@@ -495,7 +477,7 @@ void Updater_Init(void)
     s_up_state         = UP_IDLE;
     s_prepared         = 0;
     s_hdr_valid        = 0;
-    s_baud_fallback_en = 0;
+    s_nondefault_baud  = 0;
     ubp_parser_reset(&s_parser);
 }
 
@@ -505,11 +487,7 @@ void Updater_Begin(uint32_t init_baud)
     ubp_parser_reset(&s_parser);
     s_last_tick = NowMs();
 
-    if (init_baud != 0u && init_baud != BOOT_DEFAULT_BAUD)
-    {
-        s_baud_fallback_en = 1;
-        s_baud_change_tick = NowMs();
-    }
+    s_nondefault_baud = (init_baud != 0u && init_baud != BOOT_DEFAULT_BAUD);
 }
 
 void Updater_Process(void)
@@ -529,19 +507,16 @@ void Updater_Process(void)
         }
     }
 
-    /* 非默认波特率回退保护 */
-    if (s_baud_fallback_en &&
-        (NowMs() - s_baud_change_tick) >= BOOT_BAUD_FALLBACK_MS)
+    /* 高速链路空闲时回到默认波特率，保留升级进度和原会话超时。 */
+    if (s_nondefault_baud && WindowIdleElapsed(BOOT_BAUD_FALLBACK_MS))
     {
-        s_baud_fallback_en = 0;
+        s_nondefault_baud = 0;
         Usart_SetBaudrate(BOOT_DEFAULT_BAUD);
         ubp_parser_reset(&s_parser);
-        s_last_tick = NowMs();
     }
 
     /* 会话空闲超时: 已进入擦写阶段的会话超时后回滚保护旧固件 */
-    if (s_up_state == UP_RECV && !s_baud_fallback_en &&
-        WindowIdleElapsed(BOOT_SESSION_TIMEOUT_MS))
+    if (s_up_state == UP_RECV && WindowIdleElapsed(BOOT_SESSION_TIMEOUT_MS))
     {
         FailAndRecover();
         return;
@@ -560,6 +535,8 @@ void Updater_Process(void)
         if (r == 1)
         {
             Dispatch(&frame);
+            /* BEGIN 等操作可能持续数秒，从处理完成后开始计空闲。 */
+            s_last_tick = NowMs();
             if (s_up_state == UP_DONE && s_auto_reboot)
                 return;
         }

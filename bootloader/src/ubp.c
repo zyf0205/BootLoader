@@ -9,18 +9,17 @@ void ubp_parser_reset(ubp_parser_t *p)
     p->len    = 0;
 }
 
-/* 组帧公共部分: hdr[0..1] SOF, hdr[2] field2, hdr[3] field3 */
-static uint16_t PackFrame(uint8_t *out, uint8_t s0, uint8_t s1,
-                          uint8_t f2, uint8_t f3, uint16_t seq,
+uint16_t ubp_pack_response(uint8_t *out, uint8_t cmd, uint8_t status,
+                          uint16_t seq,
                           const uint8_t *payload, uint16_t len)
 {
     uint16_t crc;
     uint32_t total = (uint32_t)UBP_HDR_SIZE + len + UBP_CRC_SIZE;
 
-    out[0] = s0;
-    out[1] = s1;
-    out[2] = f2;
-    out[3] = f3;
+    out[0] = UBP_RSP_SOF0;
+    out[1] = UBP_RSP_SOF1;
+    out[2] = cmd;
+    out[3] = status;
     out[4] = (uint8_t)(seq & 0xFFu);
     out[5] = (uint8_t)(seq >> 8);
     out[6] = (uint8_t)(len & 0xFFu);
@@ -33,13 +32,6 @@ static uint16_t PackFrame(uint8_t *out, uint8_t s0, uint8_t s1,
     out[UBP_HDR_SIZE + len]     = (uint8_t)(crc & 0xFFu);
     out[UBP_HDR_SIZE + len + 1] = (uint8_t)(crc >> 8);
     return (uint16_t)total;
-}
-
-uint16_t ubp_pack_response(uint8_t *out, uint8_t cmd, uint8_t status,
-                           uint16_t seq, const uint8_t *payload, uint16_t len)
-{
-    return PackFrame(out, UBP_RSP_SOF0, UBP_RSP_SOF1, cmd, status, seq,
-                     payload, len);
 }
 
 static int FeedOne(ubp_parser_t *p, uint8_t byte, ubp_frame_t *frame)
@@ -80,7 +72,6 @@ static int FeedOne(ubp_parser_t *p, uint8_t byte, ubp_frame_t *frame)
         if (frame != 0)
         {
             frame->cmd     = p->buf[3];
-            frame->status  = p->buf[3];
             frame->seq     = (uint16_t)(p->buf[4] | ((uint16_t)p->buf[5] << 8));
             frame->len     = p->len;
             frame->payload = &p->buf[UBP_HDR_SIZE];

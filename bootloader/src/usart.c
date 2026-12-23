@@ -119,7 +119,7 @@ void Usart_Putc(uint8_t ch)
     USART_SendData(CONSOLE_USART, ch);
 }
 
-uint16_t Usart_RxAvailable(void)
+static uint16_t Usart_RxAvailable(void)
 {
     uint32_t produced;
     uint16_t write_pos;
@@ -167,28 +167,6 @@ void Usart_FlushRx(void)
     s_rx_consumed = 0;
     DMA_ClearFlag(RX_DMA_STREAM, RX_DMA_TC_FLAG);   /* 丢弃的数据不再算回卷 */
     s_rx_overflow = 0;   /* 数据已丢弃, 溢出标志一并清除, 避免重复重启 */
-}
-
-void Usart_SyncRxIdle(uint32_t idle_ms)
-{
-    uint32_t total = Systick_GetTick();
-    uint16_t last  = Usart_RxWritePos();
-    uint32_t start = total;
-
-    /* 一帧发送过程中字节连续到达; 等待连续 idle_ms 无新字节再丢弃,
-     * 避免在半帧中间清空后留下残帧。最长等待 500ms 防止持续流挂死 */
-    while ((Systick_GetTick() - start) < idle_ms &&
-           (Systick_GetTick() - total) < 500u)
-    {
-        uint16_t now = Usart_RxWritePos();
-        if (now != last)
-        {
-            last  = now;
-            start = Systick_GetTick();
-        }
-    }
-
-    Usart_FlushRx();
 }
 
 uint8_t Usart_TakeRxOverflow(void)

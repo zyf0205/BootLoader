@@ -25,7 +25,7 @@
 /* 升级会话空闲超时 (ms): 数据阶段超过该时间无任何字节则中止并回滚 */
 #define BOOT_SESSION_TIMEOUT_MS 15000u
 
-/* 切高波特率后的保护窗口 (ms): 窗口内未收到新波特率下的合法帧自动退回默认波特率 */
+/* 非默认波特率的空闲超时 (ms): 无合法帧时退回默认波特率 */
 #define BOOT_BAUD_FALLBACK_MS   3000u
 
 #endif /* __BOOT_CONFIG_H */

@@ -196,7 +196,7 @@ def run_tests():
     try:
         # ---- T02: 首次安装裸 BIN (自动签名) + 自动切 921600 ----
         t0 = time.time()
-        rc, out, err = cli("upgrade", dev.addr, bin_v11_path, "--version", "1.1", "--baud", "921600")
+        rc, out, err = cli("flash", "--port", dev.addr, bin_v11_path, "--version", "1.1")
         assert rc == 0, f"T02 upgrade raw bin failed:\n{out}\n{err}"
         print(f"PASS T02: 首次安装裸 BIN v1.1 (48KB) 自动签名+升级成功, 耗时 {time.time()-t0:.2f}s")
 
@@ -206,7 +206,7 @@ def run_tests():
         # info 查询
         rc, out, err = cli("info", dev.addr, "--json")
         assert rc == 0, f"info failed: {out} {err}"
-        info = json.loads(out[out.index("{"):])
+        info = json.loads(out)
         assert info["app_valid"] and info["app_version"] == "v1.1", info
         assert info["backup_valid"] is False, info
         print("PASS T03: info 自动唤醒进 BL 查询并自动重启回 APP")
@@ -223,7 +223,12 @@ def run_tests():
         assert rc != 0 and ("DOWNGRADE" in out + err or "拒绝降级" in out + err), f"T05 downgrade not rejected:\n{out}\n{err}"
         st = dev.read_state()
         assert st.get("app_valid") == "1" and st.get("app_ver") == "1.2", st
-        print("PASS T05: 降级被拒绝且旧固件 v1.2 完好")
+        assert wait_until(lambda: dev.read_state().get("baud") == "921600", timeout=1), dev.read_state()
+        assert wait_until(lambda: dev.read_state().get("baud") == "115200", timeout=5), dev.read_state()
+        rc, out, err = cli("info", dev.addr, "--stay", "--json")
+        assert rc == 0, f"T05 reconnect at 115200 failed:\n{out}\n{err}"
+        assert json.loads(out)["app_version"] == "v1.2", out
+        print("PASS T05: 降级被拒绝，默认波特率可重连且旧固件 v1.2 完好")
 
         # ---- T06: 篡改包拒绝 (签名错 / 载荷错在 BL 端拦截) ----
         bad_sig = bytearray(pkg_v12)
@@ -304,35 +309,27 @@ def run_tests():
         assert st.get("app_valid") == "1" and st.get("app_ver") == "1.2", st
         print("PASS T09: rollback 命令从备份恢复上一版 v1.2")
 
-        # ---- T10: 真实断电注入 (精确在擦写中途强杀, 不带降级请求绕过) ----
-        # 当前在机为 v1.2 (200KB)。用 v1.3 (48KB) 升 v1.4 (200KB): BEGIN 成功即已创建备份、写墓碑、擦 APP。
-        # 在 115200 下只发前 ~30KB DATA 后直接强杀进程, 保证断电时 APP 半写且未提交元数据。
+        # ---- T10: 设备确认写入部分数据后立即终止仿真 ----
+        # v1.2 升级到 v1.4，BEGIN 完成时设备已创建备份并擦除 APP。
         pkg_v14 = crypto.build_package_from_bytes(make_test_app(200 * 1024, 14), "1.4", priv)
-        c_kill = BootClient(dev.addr, log=lambda *a: None)
-        c_kill.open()
-        c_kill.enter_bootloader()
-        c_kill.switch_baud(115200)
-        off0 = c_kill._send_begin(pkg_v14[:crypto.HEADER_SIZE], allow_downgrade=False, window=4096)
-        assert off0 == crypto.HEADER_SIZE, off0
-        sent_off = off0
-        while sent_off < off0 + 30 * 1024:
-            chunk = pkg_v14[sent_off:sent_off + 1020]
-            c_kill.ser.write(p.pack_request(p.CMD_DATA, 1, struct.pack("<I", sent_off) + chunk))
-            sent_off += len(chunk)
-        c_kill.ser.flush()
-        time.sleep(0.4)  # 让设备把已发出的部分帧消费并写入 Flash, 但远未收齐
-        dev.kill_power()  # 立即断电 (taskkill /F, Flash 映射文件保留写入瞬间状态)
-        try:
-            c_kill.close()
-        except Exception:
-            pass
+        with BootClient(dev.addr, log=None) as c_kill:
+            c_kill.enter_bootloader()
+            offset = c_kill._send_begin(pkg_v14[:crypto.HEADER_SIZE], allow_downgrade=False, window=4096)
+            assert offset == crypto.HEADER_SIZE, offset
+            stop = offset + 30 * 1024
+            while offset < stop:
+                end = min(offset + 1020, stop)
+                status, response = c_kill.raw_request(p.CMD_DATA, struct.pack("<I", offset) + pkg_v14[offset:end])
+                assert status == p.ST_OK and struct.unpack("<I", response)[0] == end, (status, response)
+                offset = end
+            dev.kill_power()
 
         dev.start(clean=False)
         time.sleep(1.5)
         st = dev.read_state()
         print("   擦写中强杀断电重启后状态:", st)
         # 元数据已写墓碑, APP 为半成品: 必须判无效并停在 BL, 绝不跳 APP
-        assert st.get("app_valid") == "0" and st.get("context") == "1", st
+        assert st.get("app_valid") == "0" and st.get("context") == "1" and st.get("backup_valid") == "1", st
         # 备份元数据独立存放未被擦除: 用 rollback 命令从备份恢复 v1.2
         rc, out, err = cli("rollback", dev.addr)
         assert rc == 0, f"rollback after power loss failed:\n{out}\n{err}"
@@ -364,9 +361,8 @@ def run_tests():
             ck.enter_bootloader()
             off0 = ck._send_begin(pkg_v11[:crypto.HEADER_SIZE], allow_downgrade=False, window=4096)
             assert off0 == crypto.HEADER_SIZE
-            ck.ser.write(p.pack_request(p.CMD_DATA, 1, struct.pack("<I", off0) + pkg_v11[off0:off0 + 1020]))
-            ck.ser.flush()
-            time.sleep(0.3)
+            status, response = ck.raw_request(p.CMD_DATA, struct.pack("<I", off0) + pkg_v11[off0:off0 + 1020])
+            assert status == p.ST_OK and struct.unpack("<I", response)[0] == off0 + 1020, (status, response)
             dev2.kill_power()
             ck.close()
             dev2.start(clean=False)

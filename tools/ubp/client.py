@@ -218,9 +218,6 @@ class BootClient:
                 break
         return got
 
-    def _drain_queue(self):
-        self._rxq.clear()
-
     def get_log_text(self):
         """获取自上次 clear_log 以来收到的可打印文本 (去除协议帧字节)。"""
         data = bytes(self._logbuf)
@@ -422,7 +419,6 @@ class BootClient:
         last_retx = 0.0
         last_report = 0.0
         stalls = 0
-        chunk = max(64, min((int(chunk) // 4) * 4, p.MAX_PAYLOAD - 4))
 
         while ack_off < pkg_len:
             now = time.monotonic()
@@ -494,6 +490,7 @@ class BootClient:
 
         max_window = max(1024, info.max_window or 4096)
         window = max(1024, min(int(window), max_window, 4096))
+        # 除最后一帧外，按 4 字节对齐以匹配设备的 Flash 写入偏移。
         chunk = max(64, min((int(chunk) // 4) * 4, p.MAX_PAYLOAD - 4))
 
         header300 = bytes(package[:HEADER_SIZE])

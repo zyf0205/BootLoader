@@ -40,6 +40,7 @@ JLinkSettings.ini
 # ---- Python 缓存 ----
 __pycache__/
 *.pyc
+*.egg-info/
 
 # ---- 编辑器/系统 ----
 .vscode/settings.json

@@ -15,8 +15,8 @@
 | 固件包 | `[manifest 44B][RSA-2048 签名 256B][APP 数据 N B]`（总长 `N + 300`） |
 | 密码算法 | SHA-256（软件）+ RSA-2048 PKCS#1 v1.5 验签（公钥指数 65537） |
 | 分区 | BL 16 KB / 元数据 16 KB（双半区追加日志）/ APP 224 KB / 备份镜像 256 KB |
-| Bootloader 体积 | 13144 B / 16384 B 上限（ARM Compiler 5 `-O2` 口径，余量 3240 B） |
-| 上位机 | `tools/bl.py`（Python 3 + pyserial；签名/密钥生成仅需标准库） |
+| Bootloader 体积 | 13096 B / 16384 B 上限（Keil ARM Compiler 5 `-O2`，余量 3288 B） |
+| 上位机 | `bl` 命令（Python 3.8+，安装时自动引入 pyserial） |
 | 构建 | Windows Keil MDK 或 VSCode + EIDE，均使用 ARM Compiler 5 |
 
 ## 架构
@@ -92,26 +92,27 @@ BootLoader/
 
 ## 快速开始
 
-依赖 Python 3 与 pyserial（`pip install pyserial`），USB 转串口接 PA9/PA10（交叉连接 TX/RX，共地）。
+USB 转串口接 PA9/PA10（交叉连接 TX/RX，共地）。在仓库根目录安装 `bl` 并查看串口。
+
+```powershell
+python -m pip install -e .
+bl ports
+```
 
 1. 用 VSCode + EIDE 打开 `bootloader/bootloader.code-workspace` 和 `app/app.code-workspace`，或用 Keil 分别打开两个子工程的 `.uvprojx`，构建后先用 ST-Link 把 Bootloader 烧录到 `0x08000000`。
-2. 生成签名包并本地自检（不传 `--version` 时自动读取 `app/include/app_version.h`）：
-   ```bash
-   python tools/bl.py sign app/build/app/App.bin --version 1.0
-   python tools/bl.py verify app/build/app/App.signed.bin
+2. 构建 APP 后运行 `bl flash`。命令会选择唯一的 USB 串口，使用本项目构建的 `App.bin`，并从 `app/include/app_version.h` 读取版本号。
+   ```powershell
+   bl flash
    ```
-3. 一键升级（支持直接传裸 BIN 自动签名，也支持传签名包；自动唤醒进 BL 并切到 921600）：
-   ```bash
-   python tools/bl.py upgrade COM3 app/build/app/App.signed.bin
-   # 或直接传裸 BIN 并指定版本:
-   python tools/bl.py upgrade COM3 app/build/app/App.bin --version 1.1
+   连接了多个 USB 串口时，用 `bl flash --port COM5` 指定设备。手上已有签名包时，直接运行 `bl flash App.signed.bin`。
+3. 查询状态、手动回滚、重启。
+   ```powershell
+   bl info
+   bl rollback
+   bl reboot
    ```
-4. 查询状态、手动回滚、重启：
-   ```bash
-   python tools/bl.py info COM3
-   python tools/bl.py rollback COM3
-   python tools/bl.py reboot COM3
-   ```
+
+可在任意目录运行 `bl`。传入相对固件路径时以当前目录为准。也可以从仓库根目录使用 `python tools/bl.py <子命令>`。
 
 进入升级模式的四种方式：运行 `bl.py` 自动发送 `"UBPENTER"` 唤醒（APP 已集成时）；上电/复位时按住 PC13 约 100 ms；APP 运行中长按 PC13 约 1.5 s（或业务代码调用 `Boot_RequestBootloader()`）；APP 无效时自动进入恢复模式。
 
@@ -128,8 +129,8 @@ BootLoader/
 
 ## 文档
 
-- [开发与构建](docs/开发与构建.md)：EIDE、Keil、`bl.py` 全子命令、PC 仿真测试与配置同步
+- [开发与构建](docs/开发与构建.md)涵盖 EIDE、Keil、`bl` 命令和 PC 仿真。
 - [架构详解](docs/架构详解.md)：UBP 协议与帧格式、窗口传输、元数据追加日志、回滚、掉电安全与设计决策
 - [系统设计](docs/系统设计.md)：Flash 分区图、启动决策流程图、升级与回滚流程
 - [升级与排错](docs/升级与排错.md)：`bl.py` 操作、免按键唤醒、LED 状态和常见问题
-- [测试报告](docs/测试报告.md)：AC5 构建验证、PC 全链路仿真测试结果与真机验收清单
+- [测试报告](docs/测试报告.md)记录 AC5 构建、PC 仿真与 STM32F411 真机结果。

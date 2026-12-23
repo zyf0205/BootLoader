@@ -60,13 +60,12 @@
 typedef struct {
     uint8_t  buf[UBP_MAX_FRAME];
     uint16_t pos;        /* 已收字节数 (含 8B 头) */
-    uint16_t expect;     /* 期望帧总长 (含 CRC, 不含已读满则未确定时为 0) */
+    uint16_t expect;     /* 帧总长（含 CRC），读齐帧头前为 0 */
     uint16_t len;        /* 当前帧 payload 长度 */
 } ubp_parser_t;
 
 typedef struct {
     uint8_t         cmd;
-    uint8_t         status; /* 仅解析响应帧时使用; 请求帧中该字节是 CMD 本身 */
     uint16_t        seq;
     uint16_t        len;
     const uint8_t  *payload;

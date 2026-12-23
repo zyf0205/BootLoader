@@ -144,22 +144,3 @@ class ResponseParser:
             payload = body[6:]
             out.append((cmd, status, seq, payload))
         return out
-
-
-class TextAndFrameTap:
-    """从同一条串口流里同时提取 UBP 响应帧与可打印文本 (用于状态查询时观察日志)。"""
-
-    def __init__(self):
-        self.rsp = ResponseParser()
-        self.text = bytearray()
-
-    def feed(self, data):
-        frames = self.rsp.feed(data)
-        # 文本仅用于辅助显示, 去掉非打印控制字符 (保留换行与常见 ASCII/UTF8)
-        for b in data:
-            if b in (0x0A, 0x0D, 0x09) or 0x20 <= b <= 0x7E or b >= 0x80:
-                self.text.append(b)
-        return frames
-
-    def text_str(self):
-        return self.text.decode("utf-8", "replace")
