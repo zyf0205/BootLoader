@@ -138,7 +138,7 @@ int Rsa_VerifyPkcs1Sha256(const uint8_t *msg, uint32_t msg_len,
     uint8_t  em[RSA_SIG_SIZE];
     uint8_t  digest[32];
     uint32_t e = BOOT_PUBKEY_E;
-    int i, bit;
+    int i, bit, top_bit;
 
     /* 签名必须小于模数 */
     for (i = 0; i < S; i++)
@@ -152,15 +152,15 @@ int Rsa_VerifyPkcs1Sha256(const uint8_t *msg, uint32_t msg_len,
     if (Bn_CmpGe(sig, g_boot_pubkey_n))
         return 0;
 
-    memset(one, 0, sizeof(one));
-    one[0] = 1;
-
-    /* 转换到蒙哥马利域: res = R mod n, base = sig * R mod n */
-    Mont_Mul(res, one, g_boot_pubkey_r2);
+    /* 转换到蒙哥马利域: base = sig * R mod n */
     Mont_Mul(base, sig, g_boot_pubkey_r2);
 
-    /* 平方-乘: res = sig^e (蒙哥马利域) */
-    for (bit = 31; bit >= 0; bit--)
+    /* 平方-乘: 从指数最高有效位开始，跳过前导零 */
+    top_bit = 31;
+    while (top_bit > 0 && ((e >> top_bit) & 1u) == 0u)
+        top_bit--;
+    memcpy(res, base, sizeof(res));
+    for (bit = top_bit - 1; bit >= 0; bit--)
     {
         Mont_Mul(res, res, res);
         if ((e >> bit) & 1u)
@@ -168,6 +168,8 @@ int Rsa_VerifyPkcs1Sha256(const uint8_t *msg, uint32_t msg_len,
     }
 
     /* 转回普通域 */
+    memset(one, 0, sizeof(one));
+    one[0] = 1;
     Mont_Mul(res, res, one);
 
     /* 大端输出 EM */

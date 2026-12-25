@@ -57,7 +57,7 @@ static uint32_t s_done_tick = 0;        /* 进入 DONE 的时刻 */
 static uint8_t  s_nondefault_baud = 0; /* 当前串口是否使用非默认波特率 */
 
 /* 响应发送缓冲 (8B 头 + 16B payload + 2B CRC, 所有响应均不超过 16B payload) */
-static uint8_t  s_tx_buf[UBP_HDR_SIZE + 32u + UBP_CRC_SIZE];
+static uint8_t  s_tx_buf[UBP_HDR_SIZE + 16u + UBP_CRC_SIZE];
 
 /* ======================== 辅助函数 ======================== */
 

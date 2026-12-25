@@ -12,7 +12,7 @@ uint32_t Systick_GetTick(void);
 /* 阻塞延时 */
 void Systick_DelayMs(uint32_t ms);
 
-/* 1ms 定时回调, 各工程按需重定义 */
+/* 1ms 定时回调, 由各工程实现 */
 void Systick_OnTick(void);
 
 #endif /* __SYSTICK_H */

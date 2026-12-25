@@ -10,7 +10,6 @@
  * ================================================================== */
 
 #define APP_ADDR   BOOT_APP_BASE_ADDR   /* 0x08008000, 与链接脚本一致 */
-#define APP_SIZE   BOOT_APP_MAX_SIZE    /* 224KB */
 
 /* 串口驱动 RX 环形缓冲大小 (与 Bootloader 驱动共用实现, APP 用于监听升级唤醒序列) */
 #define USART_RX_BUF_SIZE   2048

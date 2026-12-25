@@ -148,26 +148,9 @@ static flash_err_t Flash_CopyRegion(uint32_t dst_addr, uint32_t src_addr, uint32
     return FLASH_OK;
 }
 
-static void Flash_CalcRegionSha256(uint32_t addr, uint32_t size, uint8_t digest[32])
-{
-    sha256_ctx_t ctx;
-    uint32_t off = 0;
-
-    Sha256_Init(&ctx);
-    while (off < size)
-    {
-        uint32_t chunk = size - off;
-        if (chunk > 64u)
-            chunk = 64u;
-        Sha256_Update(&ctx, (const uint8_t *)(uintptr_t)(addr + off), chunk);
-        off += chunk;
-    }
-    Sha256_Final(&ctx, digest);
-}
-
 void Flash_CalcAppSha256(uint32_t size, uint8_t digest[32])
 {
-    Flash_CalcRegionSha256(APP_ADDR, size, digest);
+    Sha256_Calc((const uint8_t *)(uintptr_t)APP_ADDR, size, digest);
 }
 
 /* CRC32 覆盖第 1 字到倒数第 2 字 (不含首字 magic 提交字与末字 meta_crc32) */
@@ -355,7 +338,8 @@ static uint8_t ValidateMetaWithImage(const fw_meta_t *meta,
         (reset & 1) == 0)
         return 0;
 
-    Flash_CalcRegionSha256(storage_addr, meta->manifest.size, digest);
+    Sha256_Calc((const uint8_t *)(uintptr_t)storage_addr,
+                meta->manifest.size, digest);
     return (memcmp(digest, meta->manifest.sha256, 32) == 0) ? 1 : 0;
 }
 
@@ -370,6 +354,7 @@ flash_err_t Flash_EraseAppForSize(uint32_t size)
     if (size == 0 || size > APP_SIZE)
         return FLASH_ERR_PARAM;
 
+    s_app_valid_cache = -1;
     for (i = 0; i < sizeof(s_app_spans) / sizeof(s_app_spans[0]); i++)
     {
         sectors[count++] = s_app_spans[i].sector;
@@ -471,7 +456,8 @@ flash_err_t Flash_CreateBackup(void)
     if (err != FLASH_OK)
         return err;
 
-    Flash_CalcRegionSha256(BACKUP_ADDR, meta.manifest.size, digest);
+    Sha256_Calc((const uint8_t *)(uintptr_t)BACKUP_ADDR,
+                meta.manifest.size, digest);
     if (memcmp(digest, meta.manifest.sha256, 32) != 0)
         return FLASH_ERR_VERIFY;
 
@@ -496,10 +482,8 @@ flash_err_t Flash_RestoreBackup(void)
     uint8_t digest[32];
     flash_err_t err;
 
-    if (!LoadMetaFromHalf(BACKUP_META_ADDR, &meta))
-        return FLASH_ERR_VERIFY;
-
-    if (!Flash_IsBackupValid())
+    if (!LoadMetaFromHalf(BACKUP_META_ADDR, &meta) ||
+        !ValidateMetaWithImage(&meta, BACKUP_ADDR, APP_ADDR))
         return FLASH_ERR_VERIFY;
 
     err = Flash_EraseAppForSize(meta.manifest.size);
@@ -510,7 +494,8 @@ flash_err_t Flash_RestoreBackup(void)
     if (err != FLASH_OK)
         return err;
 
-    Flash_CalcRegionSha256(APP_ADDR, meta.manifest.size, digest);
+    Sha256_Calc((const uint8_t *)(uintptr_t)APP_ADDR,
+                meta.manifest.size, digest);
     if (memcmp(digest, meta.manifest.sha256, 32) != 0)
         return FLASH_ERR_VERIFY;
 

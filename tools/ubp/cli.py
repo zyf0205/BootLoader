@@ -101,8 +101,6 @@ def cmd_sign(args):
     print("SHA-256  : %s" % digest)
     print("签名包   : %s (%d bytes, 含 %d B 包头)" % (
         output, len(package), crypto.HEADER_SIZE))
-    if args.sign_sha_only:
-        print("APP sha256 (纯固件): %s" % digest)
     return 0
 
 
@@ -295,7 +293,6 @@ def build_parser(prog="bl"):
     sp.add_argument("--version-header", default=project_default(crypto.DEFAULT_APP_VERSION_H))
     sp.add_argument("--key", default=project_default(crypto.DEFAULT_PRIVATE_KEY), help="私钥 JSON 路径")
     sp.add_argument("--max-app-size", type=int, default=crypto.DEFAULT_MAX_APP_SIZE)
-    sp.add_argument("--sign-sha-only", action="store_true", help=argparse.SUPPRESS)
     sp.set_defaults(func=cmd_sign)
 
     # verify

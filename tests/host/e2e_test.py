@@ -22,10 +22,10 @@
 用法: python tests/host/e2e_test.py
 """
 
-import hashlib
 import json
 import os
 import random
+import shutil
 import socket
 import struct
 import subprocess
@@ -37,7 +37,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from ubp import crypto, protocol as p
-from ubp.client import BootClient, BootError
+from ubp.client import BootClient
 
 SIM_EXE = os.path.join(ROOT, "tests", "host", "build", "bl_sim.exe")
 BUILD_DIR = os.path.join(ROOT, "tests", "host", "build", "e2e")
@@ -101,6 +101,7 @@ class SimDevice:
 
     def stop(self):
         self.kill_power()
+        shutil.rmtree(self.work, ignore_errors=True)
 
     def read_state(self):
         try:
@@ -133,11 +134,6 @@ def wait_until(pred, timeout=12.0, interval=0.2):
     return False
 
 
-def prepare_keys(tmp_dir):
-    # 用仓库演示密钥 (公钥已编译进 boot_pubkey.c)
-    return (crypto.DEFAULT_PRIVATE_KEY, crypto.DEFAULT_PUBLIC_KEY)
-
-
 def t01_sign_and_verify(tmp_dir, app_v10):
     bin_path = os.path.join(tmp_dir, "App_v1.0.bin")
     sig_path = os.path.join(tmp_dir, "App_v1.0.signed.bin")
@@ -150,7 +146,8 @@ def t01_sign_and_verify(tmp_dir, app_v10):
     assert rc == 0 and "PASS" in out, f"verify failed: {out} {err}"
 
     # 反例: 篡改 3 个位置都必须 FAIL
-    orig = open(sig_path, "rb").read()
+    with open(sig_path, "rb") as f:
+        orig = f.read()
     for pos, expect in ((1, "magic"), (50, "signature"), (400, "sha256")):
         b = bytearray(orig)
         b[pos] ^= 0x01
@@ -158,16 +155,15 @@ def t01_sign_and_verify(tmp_dir, app_v10):
         with open(bad, "wb") as f:
             f.write(b)
         rc, out, err = cli("verify", bad)
-        assert rc == 1 and "FAIL" in (out + err), f"tamper at {pos} not caught: {out} {err}"
+        assert rc == 1 and "FAIL" in (out + err) and expect in out + err, (
+            f"tamper at {pos} not caught as {expect}: {out} {err}")
     print("PASS T01: sign / verify 正反例")
 
 
 def run_tests():
     os.makedirs(BUILD_DIR, exist_ok=True)
     tmp_dir = BUILD_DIR
-    priv_path, pub_path = prepare_keys(tmp_dir)
-    priv = crypto.load_private_key(priv_path)
-    pub = crypto.load_public_key(pub_path)
+    priv = crypto.load_private_key(crypto.DEFAULT_PRIVATE_KEY)
 
     app_v10 = make_test_app(4 * 1024, 10)
     app_v11 = make_test_app(48 * 1024, 11)
@@ -237,8 +233,9 @@ def run_tests():
         with open(bad_sig_path, "wb") as f:
             f.write(bad_sig)
         # 升级前先本地预检 (默认开 --public), 再测绕过本地预检直接打设备 (--public 空)
-        rc, out, err = cli("upgrade", dev.addr, bad_sig_path, "--version", "1.2")
-        # bad_sig 会被当原始 bin 重签 --version, 因此直接测原始包不发 --version:
+        rc, out, err = cli("upgrade", dev.addr, bad_sig_path)
+        assert rc != 0 and "本地签名校验未通过" in (out + err), (
+            f"T06a local signature precheck failed:\n{out}\n{err}")
         rc, out, err = cli("upgrade", dev.addr, bad_sig_path, "--public", "")
         assert rc != 0 and "签名" in (out + err), f"T06a bad sig accepted:\n{out}\n{err}"
 

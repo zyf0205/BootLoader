@@ -85,32 +85,17 @@ static int FeedOne(ubp_parser_t *p, uint8_t byte, ubp_frame_t *frame)
     return 0;
 }
 
-/* 错位重同步: 找下一个 SOF0 候选位置并重新走完整状态机 (非递归) */
-static int Resync(ubp_parser_t *p, ubp_frame_t *frame)
+/* 错位重同步: 丢弃坏头首字节，重放剩余至多 7 字节以保留有效帧前缀 */
+static void Resync(ubp_parser_t *p)
 {
-    uint8_t tmp[UBP_MAX_FRAME];
+    uint8_t tmp[UBP_HDR_SIZE];
     uint16_t n = p->pos;
-    uint16_t i, j;
+    uint16_t i;
 
     memcpy(tmp, p->buf, n);
-    for (i = 1; i < n; i++)
-    {
-        if (tmp[i] != UBP_REQ_SOF0)
-            continue;
-
-        ubp_parser_reset(p);
-        for (j = i; j < n; j++)
-        {
-            int r = FeedOne(p, tmp[j], frame);
-            if (r == 1 || r == -1)
-                return r;
-            if (r == -2)
-                break;   /* 伪候选, 继续找下一个 SOF0 */
-        }
-    }
-
     ubp_parser_reset(p);
-    return 0;
+    for (i = 1; i < n; i++)
+        (void)FeedOne(p, tmp[i], 0);
 }
 
 int ubp_parser_feed(ubp_parser_t *p, uint8_t byte, ubp_frame_t *frame)
@@ -118,6 +103,9 @@ int ubp_parser_feed(ubp_parser_t *p, uint8_t byte, ubp_frame_t *frame)
     int r = FeedOne(p, byte, frame);
 
     if (r == -2)
-        return Resync(p, frame);
+    {
+        Resync(p);
+        return 0;
+    }
     return r;
 }

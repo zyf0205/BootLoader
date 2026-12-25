@@ -17,8 +17,8 @@ OUT = os.path.join(ROOT, "tests", "host", "build")
 os.makedirs(OUT, exist_ok=True)
 
 
-def run(cmd, cwd=None):
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+def run(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         print("CMD:", " ".join(cmd))
         print(r.stdout)

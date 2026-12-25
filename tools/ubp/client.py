@@ -86,6 +86,13 @@ class TcpSerial:
         finally:
             self.sock.settimeout(0.02)
 
+    def close(self):
+        if self.is_open:
+            try:
+                self.sock.close()
+            finally:
+                self.is_open = False
+
 
 class BootError(Exception):
     """升级/通信错误 (带可读原因)。"""
@@ -105,7 +112,6 @@ class DeviceInfo:
         self.app_valid = bool(flags & 0x01)
         self.backup_valid = bool(flags & 0x02)
         self.in_session = bool(flags & 0x04)
-        self.app_version_raw = app_ver_u16
         self.app_version = format_version(app_ver_u16) if app_ver_u16 else "未知"
         self.bl_version = format_version(bl_ver_u16)
         self.max_app_size = max_app_size
@@ -239,14 +245,13 @@ class BootClient:
     def clear_log(self):
         self._logbuf.clear()
 
-    def raw_request(self, cmd, payload=b"", timeout=1.0, retries=2, match_cmd=None):
+    def raw_request(self, cmd, payload=b"", timeout=1.0, retries=2):
         """发送一帧并等待匹配响应, 返回 (status, payload)。
 
         retries 表示超时/CRC 错误时的额外重发次数; status != ST_OK 且非 BAD_CRC
         时立即返回结果由上层判断 (不盲目重发会改 Flash 的命令)。
         """
-        want_cmd = cmd if match_cmd is None else match_cmd
-        last_err = "等待 0x%02X 响应超时" % want_cmd
+        last_err = "等待 0x%02X 响应超时" % cmd
 
         for attempt in range(retries + 1):
             seq = self._next_seq()
@@ -269,7 +274,7 @@ class BootClient:
                         else:
                             return status, rpayload
                         break
-                    if rcmd == want_cmd:
+                    if rcmd == cmd:
                         return status, rpayload
                 if retry_now:
                     break
@@ -306,25 +311,19 @@ class BootClient:
         for b in (self.baud, 115200):
             if b not in bauds_probe:
                 bauds_probe.append(b)
-        for b in bauds_probe:
+        for index, b in enumerate(bauds_probe):
             if self.ser.baudrate != b:
                 self.ser.baudrate = b
             self.baud = b
-            info = self.try_ping_bl(duration=0.6 if b == self.baud else 0.8)
+            info = self.try_ping_bl(duration=0.6 if index == 0 else 0.8)
             if info is not None:
                 self.log("设备已在 Bootloader 模式 (BL %s, %d baud)" % (info.bl_version, b))
                 return info
 
-        # 常见组合: 当前波特率与 115200
-        bauds = []
-        for b in (self.baud, 115200):
-            if b not in bauds:
-                bauds.append(b)
-
         deadline = time.monotonic() + timeout
         attempt = 0
         while time.monotonic() < deadline:
-            b = bauds[attempt % len(bauds)]
+            b = bauds_probe[attempt % len(bauds_probe)]
             attempt += 1
             try:
                 if self.ser.baudrate != b:
@@ -419,10 +418,9 @@ class BootClient:
         last_retx = 0.0
         last_report = 0.0
         stalls = 0
+        reported_done = False
 
         while ack_off < pkg_len:
-            now = time.monotonic()
-
             # 1. 非阻塞收取 ACK (累积确认偏移)
             self._pump(0.004)
             while self._rxq:
@@ -459,6 +457,7 @@ class BootClient:
             now = time.monotonic()
             if progress_cb and (now - last_report >= 0.1 or ack_off >= pkg_len):
                 progress_cb(ack_off - HEADER_SIZE, pkg_len - HEADER_SIZE)
+                reported_done = ack_off >= pkg_len
                 last_report = now
 
             # 3. 停滞重传: 0.5s 偏移未前进则重发未确认区间 (设备按序跳过已写数据)
@@ -474,7 +473,7 @@ class BootClient:
                 if stalls >= 40:
                     raise BootError("数据传输多次重传仍无进展, 设备可能已断开或正在回滚")
 
-        if progress_cb:
+        if progress_cb and not reported_done:
             progress_cb(pkg_len - HEADER_SIZE, pkg_len - HEADER_SIZE)
         return ack_off
 

@@ -38,7 +38,6 @@
 
 /* ---- Backup (Sector 6-7, 纯镜像区) ---- */
 #define BACKUP_ADDR         0x08040000
-#define BACKUP_SIZE         0x40000     /* 256KB */
 
 /* ---- 串口接收缓冲 ---- */
 #define USART_RX_BUF_SIZE   8192        /* DMA 环形缓冲, 支撑 4KB 滑动窗口 */

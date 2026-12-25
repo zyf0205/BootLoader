@@ -15,7 +15,7 @@
 | 固件包 | `[manifest 44B][RSA-2048 签名 256B][APP 数据 N B]`（总长 `N + 300`） |
 | 密码算法 | SHA-256（软件）+ RSA-2048 PKCS#1 v1.5 验签（公钥指数 65537） |
 | 分区 | BL 16 KB / 元数据 16 KB（双半区追加日志）/ APP 224 KB / 备份镜像 256 KB |
-| Bootloader 体积 | 13096 B / 16384 B 上限（Keil ARM Compiler 5 `-O2`，余量 3288 B） |
+| Bootloader 体积 | 13020 B / 16384 B 上限（Keil ARM Compiler 5 `-O2`，余量 3364 B） |
 | 上位机 | `bl` 命令（Python 3.8+，安装时自动引入 pyserial） |
 | 构建 | Windows Keil MDK 或 VSCode + EIDE，均使用 ARM Compiler 5 |
 
