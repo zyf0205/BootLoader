@@ -11,12 +11,12 @@
  *  | Metadata       | 0x08004000|  16KB    | Sector 1, 前8KB生效  |
  *  |                |          |          | 元数据/后8KB备份元数据 |
  *  | APP            | 0x08008000|  224KB   | Sector 2-5, 运行槽   |
- *  | Backup         | 0x08040000|  256KB   | Sector 6-7, 备份镜像 |
+ *  | Backup + 快照  | 0x08040000| 224+32KB | Sector 6-7          |
  *  +----------------+----------+----------+----------------------+
  *
  * Sector 1 前半区 (0x08004000) 与后半区 (0x08006000) 各自是一个 26 槽
- * 追加日志 (每槽 304B, 含作废墓碑记录), 互不擦除对方。备份镜像放在
- * Sector 6-7, 元数据放在 Sector 1 后半区, 即使备份大于 224KB 也不冲突。
+ * 追加日志（每槽 304 B，含墓碑）。压缩前先保存主备快照。
+ * 备份镜像占 Sector 6 和 Sector 7 前 96 KiB，末尾 32 KiB 用于压缩快照。
  * APP 地址/大小以 boot_api.h 契约为准。
  * ================================================================== */
 
@@ -36,8 +36,11 @@
 #define META_ADDR           0x08004000
 #define BACKUP_META_ADDR    0x08006000
 
-/* ---- Backup (Sector 6-7, 纯镜像区) ---- */
+/* ---- Backup (Sector 6-7, 镜像及压缩快照) ---- */
 #define BACKUP_ADDR         0x08040000
+#define SECTOR7_ADDR        0x08060000u
+#define SNAPSHOT_ADDR       0x08078000u
+#define SNAPSHOT_END        0x08080000u
 
 /* ---- 串口接收缓冲 ---- */
 #define USART_RX_BUF_SIZE   8192        /* DMA 环形缓冲, 支撑 4KB 滑动窗口 */

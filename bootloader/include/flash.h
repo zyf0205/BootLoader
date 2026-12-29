@@ -26,7 +26,7 @@ typedef enum {
 typedef struct {
     fw_manifest_t manifest;                    /* 44B: 含 magic/size/version/sha256 */
     uint8_t       signature[FW_SIGNATURE_SIZE];/* 256B: RSA-2048 签名 */
-    uint32_t      meta_crc32;                  /* 前 300 字节的 CRC32 */
+    uint32_t      meta_crc32;                  /* 跳过 magic，校验清单其余字段及签名 */
 } fw_meta_t;
 
 /* 编译期断言: 布局固定为 304B (AC5 --c99 无 _Static_assert) */
@@ -35,6 +35,12 @@ typedef struct {
 FLASH_STATIC_ASSERT(sizeof(fw_meta_t) == 304, meta_size_304);
 
 void Flash_Init(void);
+
+/* 启动和新会话开始前，先完成上次中断的快照回收或日志重建。 */
+flash_err_t Flash_RecoverMetadata(void);
+
+/* END 提交前检查栈顶和复位入口，防止提交无法启动的镜像。 */
+uint8_t Flash_AppVectorsValid(uint32_t size);
 
 /* 只擦除容纳 size 字节 APP 固件所需的扇区 (size 范围 1..APP_SIZE) */
 flash_err_t Flash_EraseAppForSize(uint32_t size);
@@ -56,7 +62,7 @@ uint8_t     Flash_LoadMeta(fw_meta_t *meta);
 
 /* ---- 备份镜像 (Sector 6-7, 元数据存于 Sector 1 后半区) ---- */
 
-/* 把当前有效 APP 镜像与元数据复制到备份区 (按镜像大小只擦所需扇区) */
+/* 把当前有效 APP 镜像与元数据复制到备份区 (必要时回收快照) */
 flash_err_t Flash_CreateBackup(void);
 
 /* 检查备份镜像是否有效: 元数据 + 验签 + 向量表 + SHA-256 */
@@ -66,7 +72,7 @@ uint8_t Flash_IsBackupValid(void);
  * 由调用方在清零 Fault 计数后显式失效) */
 flash_err_t Flash_RestoreBackup(void);
 
-/* 失效最新一条备份元数据 (把该槽 magic 编程为 0) */
+/* 失效最新一条备份元数据 (追加墓碑) */
 flash_err_t Flash_InvalidateBackupMeta(void);
 
 #endif /* __FLASH_H */

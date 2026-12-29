@@ -15,7 +15,7 @@
   T08 3% DATA 帧随机丢失下自动重传收敛完成升级
   T09 rollback 命令从备份恢复上一版固件
   T10 真实断电注入 (taskkill /F 强杀进程, Flash 文件持久化):
-      (a) 已写墓碑+擦除+部分 DATA 后强杀: 重启判无效停在 BL, 备份完好, rollback 恢复
+      (a) 已写墓碑+擦除+部分 DATA 后强杀: 重启自动恢复并启动上一版
   T10b 元数据提交完成后立即强杀: 重启直接运行已提交的新固件
   T10c 首次安装无备份时写入中强杀: 重启停恢复模式, 重发签名包救砖成功
 
@@ -71,7 +71,7 @@ class SimDevice:
         self.ctrl_path = os.path.join(self.work, "ctrl.txt")
         self.proc = None
 
-    def start(self, clean=False):
+    def start(self, clean=False, args=(), log=subprocess.DEVNULL):
         cmd = [
             SIM_EXE, "--port", str(self.port),
             "--flash", self.flash_path,
@@ -80,10 +80,14 @@ class SimDevice:
         ]
         if clean:
             cmd.append("--clean")
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.exists(self.state_path):
+            os.remove(self.state_path)
+        self.proc = subprocess.Popen(cmd + list(args), stdout=subprocess.DEVNULL, stderr=log)
         # 等监听端口就绪
         deadline = time.time() + 5.0
         while time.time() < deadline:
+            if self.proc.poll() == 77:
+                return
             try:
                 with socket.create_connection(("127.0.0.1", self.port), timeout=0.3):
                     pass
@@ -325,14 +329,10 @@ def run_tests():
         time.sleep(1.5)
         st = dev.read_state()
         print("   擦写中强杀断电重启后状态:", st)
-        # 元数据已写墓碑, APP 为半成品: 必须判无效并停在 BL, 绝不跳 APP
-        assert st.get("app_valid") == "0" and st.get("context") == "1" and st.get("backup_valid") == "1", st
-        # 备份元数据独立存放未被擦除: 用 rollback 命令从备份恢复 v1.2
-        rc, out, err = cli("rollback", dev.addr)
-        assert rc == 0, f"rollback after power loss failed:\n{out}\n{err}"
-        st = dev.read_state()
-        assert st.get("app_valid") == "1" and st.get("app_ver") == "1.2", st
-        print("PASS T10: 擦写中途真实断电(强杀)后不执行半成品, 备份完好且可 rollback 恢复 v1.2")
+        # 冷启动不依赖串口命令，恢复后必须真正进入旧 APP。
+        assert st.get("context") == "2" and st.get("app_valid") == "1", st
+        assert st.get("app_ver") == "1.2" and st.get("backup_valid") == "0", st
+        print("PASS T10: 写入中途断电后自动恢复并启动 v1.2")
 
         # (b) 提交元数据完成后立即断电 -> 重启后必须运行新版本 v1.3
         pkg_v13 = crypto.build_package_from_bytes(app_v12, "1.3", priv)

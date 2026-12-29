@@ -305,6 +305,19 @@ static uint32_t SectorBaseAndSize(uint32_t sec, uint32_t *size)
     }
 }
 
+/* --cut erase:5:1 或 write:0x08004000:2, 在第 N 次匹配操作完成后切断。 */
+static char cut_op[16];
+static unsigned cut_count;
+static unsigned cut_target;
+
+static void PowerCut(const char *op, uint32_t target)
+{
+    if (cut_count && cut_target == target && strcmp(op, cut_op) == 0 && --cut_count == 0) {
+        FlushViewOfFile(g_flash, FLASH_MAP_SIZE);
+        ExitProcess(77);
+    }
+}
+
 FLASH_Status FLASH_EraseSector(uint32_t sector, uint8_t range)
 {
     uint32_t size = 0;
@@ -318,6 +331,7 @@ FLASH_Status FLASH_EraseSector(uint32_t sector, uint8_t range)
     ticks = (size <= 0x4000) ? 40u : (size <= 0x10000 ? 120u : 220u);
     memset(g_flash + (base - FLASH_MAP_BASE), 0xFF, size);
     FlushInstructionCache(GetCurrentProcess(), (LPVOID)(uintptr_t)base, size);
+    PowerCut("erase", sector / 8u);
     Sleep(ticks);
     return FLASH_COMPLETE;
 }
@@ -333,6 +347,7 @@ FLASH_Status FLASH_ProgramWord(uint32_t address, uint32_t data)
         return FLASH_ERROR_PROGRAM;
 
     *dst = data;
+    PowerCut("write", address);
     return FLASH_COMPLETE;
 }
 
@@ -400,6 +415,8 @@ int Sim_Printf(const char *fmt, ...)
     n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
     va_end(ap);
     if (n < 0) return n;
+    fputs(tmp, stderr);
+    fflush(stderr);
     if (n > (int)sizeof(tmp)) n = (int)sizeof(tmp);
     for (i = 0; i < n; i++) Usart_Putc((uint8_t)tmp[i]);
     return n;
@@ -516,6 +533,16 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--flash") == 0 && i + 1 < argc) flash_path = argv[++i];
         else if (strcmp(argv[i], "--state") == 0 && i + 1 < argc) g_state_file = argv[++i];
         else if (strcmp(argv[i], "--ctrl") == 0 && i + 1 < argc) g_ctrl_path = argv[++i];
+        else if (strcmp(argv[i], "--key") == 0) g_key_held = 1;
+        else if (strcmp(argv[i], "--cut") == 0 && i + 1 < argc) {
+            int target;
+            if (sscanf(argv[++i], "%15[^:]:%i:%u", cut_op, &target, &cut_count) != 3 ||
+                target < 0 || cut_count == 0)
+                return 2;
+            cut_target = (unsigned)target;
+            if (strcmp(cut_op, "erase") != 0 && strcmp(cut_op, "write") != 0)
+                return 2;
+        }
         else if (strcmp(argv[i], "--clean") == 0) clean = 1;
     }
     if (!port || !flash_path) {

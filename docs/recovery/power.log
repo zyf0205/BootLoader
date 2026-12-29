@@ -1,0 +1,73 @@
+no-data erase:5:1
+PASS no-data {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+compact erase:1:1
+PASS compact {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+PASS baseline-no-data {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+PASS baseline-compact {'context': '1', 'app_valid': '0', 'app_ver': '0.0', 'app_size': '0', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+PASS forced-key {'context': '1', 'app_valid': '0', 'app_ver': '0.0', 'app_size': '0', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} f47a8ec3e9aff2318d896942282ad4fe37d6391c82914f54a5da8a37de1300c6
+PASS bad-backup {'context': '1', 'app_valid': '0', 'app_ver': '0.0', 'app_size': '0', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} f47a8ec3e9aff2318d896942282ad4fe37d6391c82914f54a5da8a37de1300c6
+PASS empty {'context': '1', 'app_valid': '0', 'app_ver': '0.0', 'app_size': '0', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} f47a8ec3e9aff2318d896942282ad4fe37d6391c82914f54a5da8a37de1300c6
+PASS no-space {'context': '1', 'app_valid': '0', 'app_ver': '0.0', 'app_size': '0', 'backup_valid': '1', 'fault': '3', 'baud': '115200'} f47a8ec3e9aff2318d896942282ad4fe37d6391c82914f54a5da8a37de1300c6
+PASS bad-snapshot-crc {'context': '1', 'app_valid': '0', 'app_ver': '0.0', 'app_size': '0', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+PASS torn-sector1 {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+re-erase erase:2:1
+PASS re-erase {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+re-copy write:0x08008400:1
+PASS re-copy {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+re-meta write:0x08004264:1
+PASS re-meta {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+re-commit write:0x08004260:1
+PASS re-commit {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+re-retire write:0x08006130:1
+PASS re-retire {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+snapshot-body write:0x08078004:1
+PASS snapshot-body {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+snapshot-crc write:0x08078260:1
+PASS snapshot-crc {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+snapshot-commit write:0x08078264:1
+PASS snapshot-commit {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+active-body write:0x08004004:1
+PASS active-body {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+active-record write:0x08004000:1
+PASS active-record {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+backup-body write:0x08006004:2
+PASS backup-body {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+backup-record write:0x08006000:2
+PASS backup-record {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+snapshot-done write:0x08078268:1
+PASS snapshot-done {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+second-erase erase:1:1
+PASS second-erase {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+backup-full erase:1:1
+PASS backup-full {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+boundary write:0x08020000:1
+PASS boundary {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+20pct write:0x08011ffc:1
+PASS 20pct {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+80pct write:0x0802fffc:1
+PASS 80pct {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+before-magic write:0x0800438c:1
+PASS before-magic {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+after-magic write:0x08004260:1
+PASS after-magic {'context': '2', 'app_valid': '1', 'app_ver': '1.1', 'app_size': '204800', 'backup_valid': '1', 'fault': '0', 'baud': '115200'} d20481a528fa5229e2e088ce9dfc9ecb3b8d986b5661fe54665af779f5239592
+recycle erase:7:1
+PASS recycle {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+PASS stale {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+PASS retired {'context': '1', 'app_valid': '0', 'app_ver': '0.0', 'app_size': '0', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} f47a8ec3e9aff2318d896942282ad4fe37d6391c82914f54a5da8a37de1300c6
+reuse erase:5:1
+PASS reuse {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+large erase:5:1
+PASS large {'context': '2', 'app_valid': '1', 'app_ver': '1.1', 'app_size': '204800', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} d20481a528fa5229e2e088ce9dfc9ecb3b8d986b5661fe54665af779f5239592
+large-copy write:0x08020000:1
+PASS large-copy {'context': '2', 'app_valid': '1', 'app_ver': '1.1', 'app_size': '204800', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} d20481a528fa5229e2e088ce9dfc9ecb3b8d986b5661fe54665af779f5239592
+v1.6.bin SHA256 f0f49cfd978d34d42a64daa306b2331d4eb8c6a9bc97d230a86b0e6686ec35a8
+v1.7.bin SHA256 33576361bc5e7a9dbcfc7b566f92e7ee762000d8671592b2c4d872b11d2e6da6
+已确认 0 B (0%)。请在 15 秒内断开板电源，再上电。
+PASS demo-0 {'context': '2', 'app_valid': '1', 'app_ver': '1.6', 'app_size': '204800', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} f0f49cfd978d34d42a64daa306b2331d4eb8c6a9bc97d230a86b0e6686ec35a8
+已确认 40960 B (20%)。请在 15 秒内断开板电源，再上电。
+PASS demo-20 {'context': '2', 'app_valid': '1', 'app_ver': '1.6', 'app_size': '204800', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} f0f49cfd978d34d42a64daa306b2331d4eb8c6a9bc97d230a86b0e6686ec35a8
+已确认 163840 B (80%)。请在 15 秒内断开板电源，再上电。
+PASS demo-80 {'context': '2', 'app_valid': '1', 'app_ver': '1.6', 'app_size': '204800', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} f0f49cfd978d34d42a64daa306b2331d4eb8c6a9bc97d230a86b0e6686ec35a8
+PASS short {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+PASS msp {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda
+PASS reset {'context': '2', 'app_valid': '1', 'app_ver': '1.0', 'app_size': '4096', 'backup_valid': '0', 'fault': '0', 'baud': '115200'} 683d7dd2a4f07fb8c9e393beb1a9d76f8c41cc42545e1cd90ed154a9842cdbda

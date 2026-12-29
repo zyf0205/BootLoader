@@ -38,7 +38,7 @@ void Boot_RecordFaultReset(void);
 void Boot_ClearFaultResets(void);
 
 /* 尝试从备份区恢复旧固件: 成功则清零 Fault 计数、失效备份并系统复位
- * (不返回); 无有效备份或恢复失败返回 0 */
-uint8_t Boot_RestoreBackupAndReset(void);
+ * (不返回); 无有效备份或恢复失败时返回 */
+void Boot_RestoreBackupAndReset(void);
 
 #endif /* __BOOT_H */

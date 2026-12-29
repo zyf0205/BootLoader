@@ -1,4 +1,5 @@
 #include "boot.h"
+#include <stdio.h>
 #include "boot_api.h"
 #include "flash_config.h"
 #include "flash.h"
@@ -224,18 +225,20 @@ static void Boot_LatchFaultResets(void)
  *   2. 失效备份元数据 (必须在清计数之后: 若先失效备份再断电, 会落
  *      入"计数高、备份无"的恢复模式闩锁, 而恢复后的 APP 实际有效)
  *   3. 系统复位, 从干净状态启动恢复后的 APP */
-uint8_t Boot_RestoreBackupAndReset(void)
+void Boot_RestoreBackupAndReset(void)
 {
     if (!Flash_IsBackupValid())
-        return 0;
+        return;
 
+    printf("Restoring backup firmware...\r\n");
     Boot_LatchFaultResets();
 
     if (Flash_RestoreBackup() != FLASH_OK)
-        return 0;
+        return;
 
     Boot_ClearFaultResets();
-    (void)Flash_InvalidateBackupMeta();
+    if (Flash_InvalidateBackupMeta() != FLASH_OK)
+        return;
 
     __DSB();
     NVIC_SystemReset();

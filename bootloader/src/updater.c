@@ -47,7 +47,6 @@ static uint8_t  s_auto_reboot = 1;      /* END 后是否自动延时复位 */
 static ubp_parser_t s_parser;
 
 static uint8_t  s_hdr[FW_PACKAGE_HEADER];  /* 已验签包首 300B */
-static uint8_t  s_hdr_valid = 0;
 static fw_manifest_t s_manifest;
 static uint32_t s_pkg_size = 0;         /* manifest.size + 300 */
 static uint32_t s_offset = 0;           /* 下一个期望的包字节偏移 */
@@ -123,15 +122,13 @@ static void FailAndRecover(void)
     s_prepared    = 0;
     s_offset      = 0;
     s_pkg_size    = 0;
-    s_hdr_valid   = 0;
 
     Led_Set(LED_BLINK_SLOW);
 
     if (was_prepared)
     {
         Usart_WaitTxIdle();
-        if (Boot_RestoreBackupAndReset())
-            return;   /* 成功路径复位, 不返回 */
+        Boot_RestoreBackupAndReset();   /* 成功时直接复位 */
     }
 
     Usart_FlushRx();
@@ -192,6 +189,8 @@ static uint8_t PrepareFreshSession(const uint8_t *hdr, uint16_t flags)
     if (!FwManifest_VerifySignature(&m, &hdr[FW_MANIFEST_SIZE]))
         return UBP_ST_BAD_SIG;
 
+    if (Flash_RecoverMetadata() != FLASH_OK)
+        return UBP_ST_META_FAIL;
     app_valid = Flash_IsAppValid();
     if (app_valid && (flags & UBP_BEGIN_FLAG_DOWNGRADE) == 0u)
     {
@@ -217,7 +216,6 @@ static uint8_t PrepareFreshSession(const uint8_t *hdr, uint16_t flags)
 
     s_manifest = m;
     memcpy(s_hdr, hdr, FW_PACKAGE_HEADER);
-    s_hdr_valid = 1;
     s_pkg_size  = m.size + FW_PACKAGE_HEADER;
     s_offset    = FW_PACKAGE_HEADER;
     s_up_state  = UP_RECV;
@@ -240,7 +238,7 @@ static void HandleBegin(const ubp_frame_t *f)
         flags = GetLe16(&f->payload[FW_PACKAGE_HEADER]);
 
     /* 同包续传: 会话仍在 UP_RECV 且包首 300B 完全一致 -> 直接告知续传偏移 */
-    if (s_up_state == UP_RECV && s_hdr_valid &&
+    if (s_up_state == UP_RECV &&
         memcmp(s_hdr, f->payload, FW_PACKAGE_HEADER) == 0)
     {
         SendOffset(UBP_CMD_BEGIN, UBP_ST_OK, f->seq, s_offset);
@@ -362,6 +360,13 @@ static void HandleEnd(const ubp_frame_t *f)
         return;
     }
 
+    if (!Flash_AppVectorsValid(s_manifest.size))
+    {
+        SendResp(UBP_CMD_END, UBP_ST_BAD_MANIFEST, f->seq, NULL, 0);
+        FailAndRecover();
+        return;
+    }
+
     memset(&meta, 0, sizeof(meta));
     meta.manifest = s_manifest;
     memcpy(meta.signature, &s_hdr[FW_MANIFEST_SIZE], FW_SIGNATURE_SIZE);
@@ -422,7 +427,7 @@ static void HandleRollback(const ubp_frame_t *f)
     Usart_WaitTxIdle();
 
     /* 恢复备份成功后复位, 不返回 */
-    (void)Boot_RestoreBackupAndReset();
+    Boot_RestoreBackupAndReset();
 }
 
 static void Dispatch(const ubp_frame_t *f)
@@ -476,7 +481,6 @@ void Updater_Init(void)
 {
     s_up_state         = UP_IDLE;
     s_prepared         = 0;
-    s_hdr_valid        = 0;
     s_nondefault_baud  = 0;
     ubp_parser_reset(&s_parser);
 }

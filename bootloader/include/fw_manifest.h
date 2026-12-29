@@ -27,7 +27,7 @@ typedef struct {
 /* 编译期断言: layout 固定 44 字节 */
 typedef char fw_manifest_size_check[(sizeof(fw_manifest_t) == FW_MANIFEST_SIZE) ? 1 : -1];
 
-/* 检查 manifest 基本字段: magic / size 范围 (1..max_size) / version 非 0 */
+/* 检查 manifest 基本字段: magic / size 范围 (10..max_size) / version 非 0 */
 int FwManifest_IsValid(const fw_manifest_t *m, uint32_t max_size);
 
 /* 用内置公钥校验 manifest 的 RSA 签名，成功返回 1 */

@@ -69,23 +69,25 @@ int main(void)
     post_update   = Boot_TakePostUpdate();
     app_requested = Boot_TakeAppRequest();
     key_held      = (app_requested || post_update) ? 0 : Boot_IsUpdateKeyHeld();
-    app_valid     = (app_requested || key_held) ? 0 : Flash_IsAppValid();
-    reason        = BootPolicy_Select(app_requested, key_held, app_valid);
 
-    if (fault_resets >= BOOT_FAULT_LIMIT)
+    /* 即使用户要求升级，也要先恢复日志，避免 BEGIN 覆盖未完成的快照。 */
+    if (Flash_RecoverMetadata() != FLASH_OK)
     {
-        if (reason == BOOT_REASON_APP_REQUEST || reason == BOOT_REASON_KEY)
+        printf("Metadata recovery failed. Retry via UBP.\r\n");
+        reason = BOOT_REASON_INVALID_APP;
+    }
+    else
+    {
+        app_valid = (app_requested || key_held) ? 0 : Flash_IsAppValid();
+        reason = BootPolicy_Select(app_requested, key_held, app_valid);
+        if (reason == BOOT_REASON_INVALID_APP ||
+            (reason == BOOT_REASON_NORMAL && fault_resets >= BOOT_FAULT_LIMIT))
         {
-            printf("\r\nUpdate requested with %lu fault resets, skipping rollback.\r\n",
-                   (unsigned long)fault_resets);
-        }
-        else
-        {
-            printf("\r\nWarning: %lu consecutive fault resets detected.\r\n",
-                   (unsigned long)fault_resets);
-            printf("Restoring backup firmware...\r\n");
-            (void)Boot_RestoreBackupAndReset();   /* 成功不返回 */
-            printf("Error: no valid backup to restore, staying in recovery.\r\n");
+            if (fault_resets >= BOOT_FAULT_LIMIT)
+                printf("Consecutive fault resets: %lu\r\n", (unsigned long)fault_resets);
+            printf("Checking backup firmware...\r\n");
+            Boot_RestoreBackupAndReset();   /* 成功不返回 */
+            printf("Recovery unavailable. Waiting for upgrade.\r\n");
             reason = BOOT_REASON_INVALID_APP;
         }
     }
@@ -110,10 +112,9 @@ int main(void)
         printf("\r\nUpdate requested by APP.\r\n");
         break;
     case BOOT_REASON_INVALID_APP:
-        printf("\r\nAPP is missing or invalid.\r\n");
+        printf("\r\nRecovery mode.\r\n");
         break;
     default:
-        printf("\r\nRecovery mode.\r\n");
         break;
     }
 

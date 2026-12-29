@@ -7,7 +7,7 @@
  * ================================================================== */
 
 #define BL_VERSION_MAJOR    5
-#define BL_VERSION_MINOR    0
+#define BL_VERSION_MINOR    1
 #define BL_VERSION_PATCH    0
 
 /* 字符串版本由数值宏派生, 避免两处手工同步 */

@@ -10,7 +10,8 @@ int FwManifest_IsValid(const fw_manifest_t *m, uint32_t max_size)
         return 0;
     if (m->version == 0)
         return 0;
-    if (m->size == 0 || m->size > max_size)
+    /* 两个向量字之后，至少要能放下一条 Thumb 指令。 */
+    if (m->size < 10u || m->size > max_size)
         return 0;
     return 1;
 }
