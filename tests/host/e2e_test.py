@@ -14,10 +14,11 @@
   T07 会话内断点续传: 断开重连后重发 BEGIN 从已确认偏移继续, 随后 ABORT 回滚
   T08 3% DATA 帧随机丢失下自动重传收敛完成升级
   T09 rollback 命令从备份恢复上一版固件
-  T10 真实断电注入 (taskkill /F 强杀进程, Flash 文件持久化):
+  T10 真实断电注入 (强制终止进程, Flash 文件持久化):
       (a) 已写墓碑+擦除+部分 DATA 后强杀: 重启自动恢复并启动上一版
   T10b 元数据提交完成后立即强杀: 重启直接运行已提交的新固件
   T10c 首次安装无备份时写入中强杀: 重启停恢复模式, 重发签名包救砖成功
+  T11 冲突 BEGIN、畸形 DATA、重复 ACK 与非整字尾帧
 
 用法: python tests/host/e2e_test.py
 """
@@ -36,11 +37,12 @@ import time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
+from build_sim import OUT
 from ubp import crypto, protocol as p
 from ubp.client import BootClient
 
-SIM_EXE = os.path.join(ROOT, "tests", "host", "build", "bl_sim.exe")
-BUILD_DIR = os.path.join(ROOT, "tests", "host", "build", "e2e")
+SIM_EXE = os.path.join(OUT, "bl_sim.exe")
+BUILD_DIR = os.path.join(OUT, "e2e")
 
 APP_ADDR = 0x08008000
 
@@ -99,8 +101,8 @@ class SimDevice:
     def kill_power(self):
         """模拟直接拔掉电源 (不留任何清理、不写回缓存)。"""
         if self.proc and self.proc.poll() is None:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
-                           capture_output=True)
+            self.proc.kill()
+            self.proc.wait(timeout=5)
         self.proc = None
 
     def stop(self):
@@ -162,6 +164,40 @@ def t01_sign_and_verify(tmp_dir, app_v10):
         assert rc == 1 and "FAIL" in (out + err) and expect in out + err, (
             f"tamper at {pos} not caught as {expect}: {out} {err}")
     print("PASS T01: sign / verify 正反例")
+
+
+def check_session_boundaries(dev, priv, other):
+    # 最后一帧只有 3 字节。故意插入错误请求后仍要能从原偏移继续。
+    app = make_test_app(4099, 17)
+    pkg = crypto.build_package_from_bytes(app, "1.7", priv)
+    start = crypto.HEADER_SIZE
+    with BootClient(dev.addr, log=None) as client:
+        client.enter_bootloader()
+        assert client._send_begin(pkg[:start], False, 1024) == start
+
+        def data(offset, body, expected, next_off):
+            status, reply = client.raw_request(p.CMD_DATA, struct.pack("<I", offset) + body)
+            assert (status, reply) == (expected, struct.pack("<I", next_off)), (status, reply)
+
+        data(start, b"abc", p.ST_BAD_PARAM, start)
+        data(start + 1, b"abcd", p.ST_BAD_PARAM, start)
+        data(start + 4, b"abcd", p.ST_OK, start)
+        data(start, app[:512], p.ST_OK, start + 512)
+        data(start, bytes(512), p.ST_OK, start + 512)
+        status, _ = client.raw_request(p.CMD_BEGIN, other[:start] + struct.pack("<HH", 0, 1024))
+        assert status == p.ST_BAD_STATE, status
+        assert client._send_begin(pkg[:start], False, 1024) == start + 512
+        end = len(pkg) - 3
+        client._stream_data(pkg[:end], start + 512, 1024, 512)
+        data(end, b"1234", p.ST_BAD_PARAM, end)
+        data(end, app[-3:], p.ST_OK, len(pkg))
+        assert client._send_begin(pkg[:start], False, 1024) == len(pkg)
+        status, _ = client.raw_request(p.CMD_END, b"\x01", timeout=5)
+        assert status == p.ST_OK, status
+        info = client.ping()
+        assert info.app_valid and info.app_version == "v1.7" and not info.in_session
+        client.reboot(wait_app=True)
+    print("PASS T11: 非法帧未推进偏移，冲突包被拒，原会话写入 4099 B 后启动")
 
 
 def run_tests():
@@ -270,14 +306,7 @@ def run_tests():
             # 发送约 30% 数据
             target = crypto.HEADER_SIZE + int((len(pkg_v11) - crypto.HEADER_SIZE) * 0.3)
             target -= (target - crypto.HEADER_SIZE) % 4
-            while sent < target:
-                chunk = pkg_v11[sent:sent + 512]
-                c.ser.write(p.pack_request(p.CMD_DATA, 1, struct.pack("<I", sent) + chunk))
-                c.ser.flush()
-                sent += len(chunk)
-                time.sleep(0.01)
-            time.sleep(0.3)
-            c.close()
+            c._stream_data(pkg_v11[:target], sent, 4096, 512)
 
         # 重连上位机, 发同一包 BEGIN, 检查设备返回的 next_offset > 300 (续传)
         c2 = BootClient(dev.addr, log=lambda *a: None)
@@ -286,7 +315,7 @@ def run_tests():
             status, rp = c2.raw_request(p.CMD_BEGIN, pkg_v11[:crypto.HEADER_SIZE] + struct.pack("<HH", 1, 4096), timeout=60, retries=0)
             assert status == p.ST_OK
             resumed_off = struct.unpack("<I", rp[:4])[0]
-            assert resumed_off > crypto.HEADER_SIZE, f"expected resume offset, got {resumed_off}"
+            assert resumed_off == target, f"expected resume offset {target}, got {resumed_off}"
             c2.abort()
         print(f"PASS T07: 会话内断点续传 (断线时已确认偏移 {resumed_off} > 300)")
 
@@ -371,6 +400,7 @@ def run_tests():
             st = dev2.read_state()
             assert st.get("app_valid") == "1" and st.get("app_ver") == "1.1", st
             print("PASS T10c: 首次安装写入中途断电无备份可回滚, 停在恢复模式后重发成功救砖")
+            check_session_boundaries(dev2, priv, pkg_v12)
         finally:
             dev2.stop()
 

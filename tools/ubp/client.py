@@ -7,13 +7,14 @@
 - 会话内断点续传: 重发 BEGIN 时设备返回已写入偏移, 从该偏移继续发送
 """
 
+import re
 import socket
 import struct
 import time
 from collections import deque
 
 from . import protocol as p
-from .crypto import HEADER_SIZE, format_version
+from .crypto import HEADER_SIZE, MAGIC, format_version, parse_manifest
 
 
 class TcpSerial:
@@ -37,11 +38,10 @@ class TcpSerial:
             self.sock.settimeout(0.0)
             try:
                 chunk = self.sock.recv(4096)
-                if chunk:
-                    self._pending.extend(chunk)
+                if not chunk:
+                    raise ConnectionError("TCP 串口连接已断开")
+                self._pending.extend(chunk)
             except (BlockingIOError, socket.timeout):
-                pass
-            except OSError:
                 pass
             finally:
                 self.sock.settimeout(old_to)
@@ -57,9 +57,9 @@ class TcpSerial:
                 self.sock.settimeout(min(0.02, max(0.001, rem)))
                 chunk = self.sock.recv(4096)
                 if not chunk:
-                    return b""
+                    raise ConnectionError("TCP 串口连接已断开")
                 self._pending.extend(chunk)
-            except (socket.timeout, OSError):
+            except socket.timeout:
                 continue
         n = min(size, len(self._pending))
         out = bytes(self._pending[:n])
@@ -265,7 +265,7 @@ class BootClient:
                 self._pump(min(0.03, max(0.001, deadline - time.monotonic())))
                 while self._rxq:
                     rcmd, status, rseq, rpayload = self._rxq.popleft()
-                    if rseq != seq:
+                    if rseq != seq or rcmd != cmd:
                         continue
                     if status == p.ST_BAD_CRC:
                         if attempt < retries:
@@ -274,8 +274,7 @@ class BootClient:
                         else:
                             return status, rpayload
                         break
-                    if rcmd == cmd:
-                        return status, rpayload
+                    return status, rpayload
                 if retry_now:
                     break
         raise BootError("与设备通信失败 (%s)" % last_err)
@@ -409,11 +408,13 @@ class BootClient:
             raise BootError("BEGIN 响应缺少续传偏移")
         return struct.unpack("<I", rpayload[:4])[0]
 
-    def _stream_data(self, package, start_off, window, chunk, progress_cb=None):
+    def _stream_data(self, package, start_off, window, chunk, progress_cb=None, confirmed=None):
         """从 start_off 起按窗口连续发送直到设备确认收齐 package。返回确认偏移。"""
         pkg_len = len(package)
         ack_off = start_off
         sent_off = start_off
+        # 重传时发送位置可能回退，仍可接收之前在途帧和 BEGIN 已确认的偏移。
+        high_water = confirmed if confirmed is not None else start_off
         last_progress = time.monotonic()
         last_retx = 0.0
         last_report = 0.0
@@ -422,20 +423,23 @@ class BootClient:
 
         while ack_off < pkg_len:
             # 1. 非阻塞收取 ACK (累积确认偏移)
+            retry_crc = False
             self._pump(0.004)
             while self._rxq:
                 rcmd, status, _seq, rpayload = self._rxq.popleft()
-                if rcmd != p.CMD_DATA or len(rpayload) < 4:
+                if rcmd != p.CMD_DATA:
                     continue
                 if status == p.ST_BAD_CRC:
-                    if time.monotonic() - last_retx > 0.05:
-                        sent_off = ack_off
-                        last_retx = time.monotonic()
+                    retry_crc = True
                     continue
-                if status in (p.ST_WRITE_FAIL, p.ST_HASH_FAIL, p.ST_BAD_STATE, p.ST_BAD_PARAM):
+                if status != p.ST_OK:
                     raise BootError("DATA 阶段写入异常: " + p.status_text(status))
-                new_off = struct.unpack("<I", rpayload[:4])[0]
-                if ack_off < new_off <= pkg_len:
+                if len(rpayload) != 4:
+                    raise BootError("DATA 响应缺少确认偏移")
+                new_off = struct.unpack("<I", rpayload)[0]
+                if not HEADER_SIZE <= new_off <= high_water or (new_off != pkg_len and new_off % 4):
+                    raise BootError("DATA 确认偏移异常: %d" % new_off)
+                if new_off > ack_off:
                     ack_off = new_off
                     last_progress = time.monotonic()
                     stalls = 0
@@ -444,12 +448,15 @@ class BootClient:
 
             # 2. 窗口未满则继续填充发送
             sent_now = False
-            while sent_off < pkg_len and (sent_off - ack_off) < window:
+            while sent_off < pkg_len:
                 end = min(sent_off + chunk, pkg_len)
+                if end - ack_off > window:
+                    break
                 payload = struct.pack("<I", sent_off) + package[sent_off:end]
                 seq = self._next_seq()
                 self.ser.write(p.pack_request(p.CMD_DATA, seq, payload))
                 sent_off = end
+                high_water = max(high_water, end)
                 sent_now = True
             if sent_now:
                 self.ser.flush()
@@ -460,15 +467,14 @@ class BootClient:
                 reported_done = ack_off >= pkg_len
                 last_report = now
 
-            # 3. 停滞重传: 0.5s 偏移未前进则重发未确认区间 (设备按序跳过已写数据)
-            now = time.monotonic()
-            stall_limit = 0.5 if sent_off > ack_off else 3.0
-            if now - last_progress > stall_limit and now - last_retx > 0.2:
+            # CRC 错帧不带偏移。与 ACK 超时共用重试上限，持续噪声也能退出。
+            # 低波特率时至少留出一帧实际传输的时间。
+            stall_limit = max(0.5, (chunk + 14) * 10 / self.baud + 0.1)
+            if (ack_off < pkg_len and (retry_crc or now - last_progress > stall_limit)
+                    and now - last_retx > 0.2):
                 stalls += 1
                 sent_off = ack_off
                 last_retx = now
-                if stall_limit >= 3.0:
-                    last_progress = now
                 self.log("\n从确认偏移 %d 重传未确认数据 (第 %d 次)..." % (ack_off, stalls))
                 if stalls >= 40:
                     raise BootError("数据传输多次重传仍无进展, 设备可能已断开或正在回滚")
@@ -481,27 +487,35 @@ class BootClient:
                 allow_downgrade=False, auto_reboot=True, resume=True,
                 progress_cb=None, verify_boot=True):
         """完整升级流程。package 为带 300B 包头的签名包字节。"""
-        self.open()
+        magic, size, _, _, _, _ = parse_manifest(package)
+        if magic != MAGIC or size != len(package) - HEADER_SIZE:
+            raise BootError("签名包格式或长度不符，已取消发送")
         info = self.enter_bootloader()
+        if info.proto_ver != p.UBP_VERSION or info.max_window < 1024:
+            raise BootError("设备的 UBP 版本或传输窗口不兼容")
+        if size > info.max_app_size:
+            raise BootError("固件超过设备 APP 分区上限")
 
         if baud and int(baud) != self.baud:
             self.switch_baud(baud)
 
-        max_window = max(1024, info.max_window or 4096)
-        window = max(1024, min(int(window), max_window, 4096))
+        window = max(1024, min(int(window), info.max_window, 4096))
         # 除最后一帧外，按 4 字节对齐以匹配设备的 Flash 写入偏移。
         chunk = max(64, min((int(chunk) // 4) * 4, p.MAX_PAYLOAD - 4))
 
         header300 = bytes(package[:HEADER_SIZE])
         confirmed = self._send_begin(header300, allow_downgrade, window)
 
-        start_off = confirmed if (resume and HEADER_SIZE <= confirmed <= len(package)) else HEADER_SIZE
+        if not HEADER_SIZE <= confirmed <= len(package) or (confirmed != len(package) and confirmed % 4):
+            raise BootError("BEGIN 续传偏移异常: %d" % confirmed)
+        start_off = confirmed if resume else HEADER_SIZE
         if start_off > HEADER_SIZE:
             self.log("断点续传: 设备已确认 %d / %d 字节固件" % (start_off - HEADER_SIZE, len(package) - HEADER_SIZE))
 
-        while True:
-            self._stream_data(package, start_off, window, chunk, progress_cb)
-
+        for attempt in range(3):
+            self._stream_data(package, start_off, window, chunk, progress_cb, confirmed)
+            # 复位日志可能和命令应答同时到达，发命令之前清空旧日志。
+            self.clear_log()
             end_payload = b"\x00" if auto_reboot else b"\x01"
             status, rpayload = self.raw_request(
                 p.CMD_END, end_payload, timeout=15.0, retries=2)
@@ -512,9 +526,9 @@ class BootClient:
             # END 返回未收齐偏移时, 从该偏移补齐尾部数据后重新 END
             if status == p.ST_BAD_STATE and len(rpayload) >= 4:
                 next_off = struct.unpack("<I", rpayload[:4])[0]
-                if HEADER_SIZE <= next_off < len(package):
+                if attempt < 2 and HEADER_SIZE <= next_off < len(package) and next_off % 4 == 0:
                     self.log("尾部数据未收齐 (设备已收到 %d), 补齐后重发 END" % next_off)
-                    start_off = next_off
+                    start_off = confirmed = next_off
                     continue
 
             raise BootError("升级失败 (%s): %s" % ("0x%02X" % status, p.status_text(status)))
@@ -526,27 +540,30 @@ class BootClient:
         self.log("固件写入与提交成功, 设备正在复位启动新固件...")
         if verify_boot:
             # END 应答发出后设备还有 600ms 才复位, 趁此立即切回默认波特率监听启动日志
-            self.ser.baudrate = 115200
-            self.baud = 115200
-            self.watch_boot(duration=8.0)
+            self._confirm_boot("固件已提交", 8.0)
         return True
+
+    def _confirm_boot(self, action, duration):
+        self.ser.baudrate = 115200
+        self.baud = 115200
+        if not self.watch_boot(duration):
+            raise BootError("%s，但未确认 APP 启动，请检查 115200 串口日志" % action)
 
     def watch_boot(self, duration=8.0):
         """监听复位后的串口日志直到看到 APP 启动日志或超时。"""
-        self.clear_log()
         deadline = time.monotonic() + duration
         seen_started = False
         while time.monotonic() < deadline:
             self._pump(0.05)
             txt = self.get_log_text()
-            if " started" in txt and "APP v" in txt:
+            if re.search(r"APP v[0-9]+\.[0-9]+ started\b", txt):
                 seen_started = True
                 # 再收 0.4s 打印完整启动信息即可返回
                 extra_end = time.monotonic() + 0.4
                 while time.monotonic() < extra_end:
                     self._pump(0.05)
                 break
-            if "APP jump failed" in txt or "no valid backup" in txt:
+            if "APP jump failed" in txt or "Waiting for UBP" in txt:
                 break
         txt = self.get_log_text().strip("\r\n")
         if txt:
@@ -562,26 +579,24 @@ class BootClient:
         """在 BL 下触发从备份区恢复旧固件并重启。"""
         self.open()
         self.enter_bootloader()
+        self.clear_log()
         status, _ = self.raw_request(p.CMD_ROLLBACK, b"", timeout=5.0, retries=0)
         if status != p.ST_OK:
             raise BootError("回滚失败: " + p.status_text(status))
         self.log("回滚指令已接受, 正在从备份恢复上一版固件...")
         # 恢复备份与写入期间设备尚未启动 APP, 提前切回默认波特率等待复位后的日志
-        self.ser.baudrate = 115200
-        self.baud = 115200
-        self.watch_boot(duration=12.0)
+        self._confirm_boot("回滚指令已接受", 12.0)
 
     def reboot(self, wait_app=False):
         self.open()
         self.enter_bootloader()
+        self.clear_log()
         status, _ = self.raw_request(p.CMD_REBOOT, b"", timeout=3.0, retries=0)
         if status != p.ST_OK:
             raise BootError("重启失败: " + p.status_text(status))
         self.log("重启指令已发送")
         if wait_app:
-            self.ser.baudrate = 115200
-            self.baud = 115200
-            self.watch_boot(duration=8.0)
+            self._confirm_boot("重启指令已发送", 8.0)
 
     def abort(self):
         self.open()
@@ -600,7 +615,7 @@ class BootClient:
             return None, False
 
         info = self.enter_bootloader()
-        if not stay:
+        if not stay and not info.in_session:
             status, _ = self.raw_request(p.CMD_REBOOT, b"", timeout=2.0, retries=1)
             if status == p.ST_OK:
                 self.log("查询完成, 已重启设备返回原运行模式")

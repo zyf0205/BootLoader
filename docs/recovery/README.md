@@ -6,15 +6,15 @@
 
 | 验证 | 结果 | 证据 |
 |---|---|---|
-| Keil AC5 全量构建 | Bootloader 和 APP 均为 0 错误、0 警告 | Bootloader 占 13,556 B，距 16 KiB 上限还有 2,828 B |
-| 原有端到端场景 | 12/12 通过 | [签名、传输、回滚与首次安装](e2e.log) |
+| Keil AC5 全量构建 | Bootloader 和 APP 均为 0 错误、0 警告 | Bootloader 占 13,512 B，距 16 KiB 上限还有 2,872 B |
+| 端到端场景 | 13/13 通过 | [签名、传输、回滚与首次安装](e2e.log) |
 | 恢复专项 | 42/42 通过 | [每个触发位置、实际版本、镜像摘要与状态](power.log) |
 | 200 KiB 旧版与候选版 | 3/3 个暂停位置均启动 v1.6，回读完整镜像与旧版一致 | [仿真串口记录](after.log) |
 | 真机复测 | 待接板 | 下方操作表 |
 
 **42 项包括 26 个指定擦写操作后的断电场景、3 个串口确认偏移后的强制断电场景、2 份旧版现场回放，以及 11 项构造状态或异常输入检查。** 同一物理地址可以对应多个不同事务阶段。故障注入发生在仿真器完成指定操作之后。部分擦除另用构造镜像覆盖。仿真器把 APP 跳转映射到演示程序入口，启动版本以固件校验过的元数据和 Flash 回读为准。
 
-| 场景 | 修改前 | v5.1.0 验证 |
+| 场景 | 修改前 | v5.1.1 验证 |
 |---|---|---|
 | 擦完 APP 后、首个 DATA 前 | APP 与备份都显示无效 | 从备份地址读取向量表，自动启动 v1.0。旧断电镜像也能恢复。 |
 | 元数据日志满后刚擦完 Sector 1 | 主备记录均丢失 | 新版先提交快照，冷启动重建两份记录。旧版已擦空且无快照的镜像停在串口模式。 |
@@ -35,7 +35,9 @@ python -u tests/host/e2e_test.py
 python -u tests/host/power_test.py
 ```
 
-基础专项包含 37 项。`--demo` 增加三项基于 AC5 演示程序的用例，先构建 APP。`--replay` 增加两项历史现场回放，使用 `tests/host/build/power/before/` 中的原始镜像。先按下方说明采集旧版镜像，再运行全部 42 项：
+完整测试包已附带两份历史断电镜像，解压后可直接构建仿真器并运行下方命令。从 Git 克隆时按本节末尾的步骤单独采集旧版现场。
+
+基础专项包含 37 项。`--demo` 增加三项基于 AC5 演示程序的用例，先构建 APP。`--replay` 增加两项历史现场回放，使用 `tests/host/build/power/before/` 中的原始镜像。备齐文件后可运行全部 42 项。
 
 ```powershell
 python -u tests/host/power_test.py --demo --replay
@@ -79,11 +81,12 @@ Get-FileHash tests/host/build/board/v1.6.bin, .\readback.bin
 
 ### 连续异常回滚
 
-复制 APP 工程到独立目录，将 `app_version.h` 的次版本改为 7，在 `main.c` 首行定义 `APP_TEST_FAULT_BEFORE_HEALTHY`。全量构建后，将生成的 BIN 复制到仓库根目录并命名为 `Fault.bin`。确认板上的 v1.6 已健康上报，再用独立串口采集启动日志。
+完整测试包在 `tests/host/build/board/` 内提供单独的故障包。使用 Git 源码时，先在仓库根目录执行 `python tools/build.py --fault`。脚本在临时副本中启用 `APP_TEST_FAULT_BEFORE_HEALTHY`，将演示 APP 的版本改为 v1.7，独立编译并签名。确认测试板上的 v1.6 已健康上报，再执行以下命令。
 
 ```powershell
-python tools/bl.py sign Fault.bin -o fault-v1.7.signed.bin --version 1.7
-python tools/bl.py upgrade $boardPort fault-v1.7.signed.bin
+python tools/bl.py upgrade $boardPort tests/host/build/board/fault-v1.7.signed.bin --no-verify-boot
+python tools/bl.py monitor $boardPort --seconds 20
+python tools/bl.py info $boardPort --json
 ```
 
 观察连续三次异常后的恢复、旧版启动和健康上报。`prepare` 生成的 `v1.7.signed.bin` 仅用于暂停传输，连续异常测试使用单独构建的 `fault-v1.7.signed.bin`。

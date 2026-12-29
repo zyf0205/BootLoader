@@ -34,6 +34,7 @@ def run():
     modes.add_argument("--baseline", action="store_true", help="用旧版仿真器采集断电镜像")
     modes.add_argument("--replay", action="store_true", help="回放 before 目录中的旧版镜像")
     parser.add_argument("--demo", action="store_true", help="使用已编译的 App.bin 验证三个传输位置")
+    parser.add_argument("--app-bin", type=Path, help="指定 --demo 使用的 AC5 固件")
     args = parser.parse_args()
     before = args.baseline
     if args.replay and not (OUT / "before").is_dir():
@@ -215,9 +216,9 @@ def run():
             # 复用实际 AC5 编译的 200 KiB 演示固件，在仿真串口逐帧确认停止位置。
             if args.demo:
                 from board_power import pause_upgrade, prepare
-                board_bin = Path(__file__).resolve().parents[2] / "app/build/app/App.bin"
-                stable = prepare(board_bin, "1.6")
-                incoming = prepare(board_bin, "1.7")
+                board_bin = args.app_bin or Path(__file__).resolve().parents[2] / "app/build/app/App.bin"
+                stable = prepare(board_bin, "1.6", OUT / "demo")
+                incoming = prepare(board_bin, "1.7", OUT / "demo")
                 dev.start(clean=True, log=log)
                 with BootClient(dev.addr, log=lambda *args: None) as client:
                     client.upgrade(stable, baud=921600, auto_reboot=False)

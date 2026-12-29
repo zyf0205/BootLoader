@@ -82,6 +82,7 @@ def cmd_sign(args):
     with open(args.input, "rb") as f:
         app = f.read()
 
+    crypto.check_app_vectors(app)
     ver, key = _signing_options(args)
     package = crypto.build_package_from_bytes(app, ver, key, args.max_app_size)
 
@@ -144,12 +145,8 @@ def cmd_upgrade(args):
     with open(input_path, "rb") as f:
         raw = f.read()
 
-    port = _resolve_port(args)
-    if not args.port:
-        print("使用串口 %s" % port)
-
     signed = crypto.is_signed_package(raw)
-    if signed and not args.version:
+    if signed:
         package = raw
         _, size, ver, _, _, _ = crypto.parse_manifest(package)
         print("检测到已签名固件包: 版本 %s, 固件 %d bytes" % (crypto.format_version(ver), size))
@@ -160,14 +157,13 @@ def cmd_upgrade(args):
             if not ok:
                 raise BootError("本地签名校验未通过, 已取消发送 (%s)" % detail)
             print("本地签名校验通过: %s" % detail)
-    else:
+    if not signed or args.version:
+        app_payload = raw[crypto.HEADER_SIZE:] if signed else raw
+        crypto.check_app_vectors(app_payload)
         ver, key = _signing_options(args)
         if signed:
             # 用户给的是已签名包但同时指定了 --version 与 --key -> 视为重签内部 APP
-            app_payload = raw[crypto.HEADER_SIZE:]
             print("对已签名包内的固件按新版本 %s 重新签名" % crypto.format_version(ver))
-        else:
-            app_payload = raw
         package = crypto.build_package_from_bytes(app_payload, ver, key, args.max_app_size)
         if args.save_signed:
             out = args.save_signed
@@ -178,6 +174,9 @@ def cmd_upgrade(args):
             print("已保存签名包到: %s" % out)
         print("已将原始 BIN 签名: 版本 %s, 固件 %d bytes" % (crypto.format_version(ver), len(app_payload)))
 
+    port = _resolve_port(args)
+    if not args.port:
+        print("使用串口 %s" % port)
     t0 = time.monotonic()
     with BootClient(port, baud=args.port_baud) as client:
         client.upgrade(

@@ -13,8 +13,7 @@ import subprocess
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-OUT = os.path.join(ROOT, "tests", "host", "build")
-os.makedirs(OUT, exist_ok=True)
+OUT = os.environ.get("UBP_TEST_BUILD", os.path.join(ROOT, "tests", "host", "build"))
 
 
 def run(cmd):
@@ -47,6 +46,7 @@ def compile_one(src, obj, extra_defs=()):
 
 
 def main():
+    os.makedirs(OUT, exist_ok=True)
     bsrc = os.path.join(ROOT, "bootloader", "src")
     asrc = os.path.join(ROOT, "app", "src")
     hsrc = os.path.join(ROOT, "tests", "host")

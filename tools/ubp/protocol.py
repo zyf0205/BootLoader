@@ -137,9 +137,11 @@ class ResponseParser:
 
             body = bytes(self.buf[2:HDR_SIZE + length])
             rx_crc = struct.unpack("<H", self.buf[HDR_SIZE + length:total])[0]
-            del self.buf[:total]
             if crc16(body) != rx_crc:
+                # 损坏的长度字段可能跨过下一帧的帧头。
+                del self.buf[0]
                 continue
+            del self.buf[:total]
 
             payload = body[6:]
             out.append((cmd, status, seq, payload))

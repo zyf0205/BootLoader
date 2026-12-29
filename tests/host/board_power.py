@@ -17,23 +17,20 @@ DEMO = Path(__file__).parent / "build" / "board"
 SIZE = 200 * 1024
 
 
-def prepare(binary, version):
+def prepare(binary, version, folder=DEMO):
     app = binary.read_bytes()
     if not 10 <= len(app) <= SIZE:
         raise ValueError("请先构建演示 APP，大小上限为 200 KiB")
-    msp, reset = struct.unpack_from("<II", app)
-    if not (0x20000000 < msp <= 0x20020000 and reset & 1 and
-            0x08008009 <= reset < 0x08008000 + len(app)):
-        raise ValueError("BIN 向量表与 F411 APP 分区不匹配")
+    crypto.check_app_vectors(app)
     # 填充不同字节，ST-Link 回读时可区分旧版和写入一部分的候选版。
     image = app.ljust(SIZE, b"\xff" if version == "1.6" else b"\xa5")
     key = crypto.load_private_key(crypto.DEFAULT_PRIVATE_KEY)
     pkg = crypto.build_package_from_bytes(image, version, key)
-    DEMO.mkdir(parents=True, exist_ok=True)
-    name = DEMO / ("v" + version + ".bin")
+    folder.mkdir(parents=True, exist_ok=True)
+    name = folder / ("v" + version + ".bin")
     name.write_bytes(image)
     print(name, "SHA256", hashlib.sha256(image).hexdigest())
-    (DEMO / ("v" + version + ".signed.bin")).write_bytes(pkg)
+    (folder / ("v" + version + ".signed.bin")).write_bytes(pkg)
     return pkg
 
 

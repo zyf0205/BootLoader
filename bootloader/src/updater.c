@@ -21,7 +21,7 @@
  *
  * DATA payload:
  *   [0..3] offset (u32, 在签名包中的字节偏移, 300 起且相对 APP 4 字节对齐)
- *   [4..]  数据字节 (≤1020B, 4B 对齐)
+ *   [4..]  数据字节 (≤1020B, 只有末帧可不足整字)
  * DATA 响应 payload (4B): next_offset (u32, 累计已确认偏移; 未按序到达时
  *   返回当前期望值, 发送端从该偏移重发即可)
  *
@@ -237,18 +237,15 @@ static void HandleBegin(const ubp_frame_t *f)
     if (f->len >= FW_PACKAGE_HEADER + 2u)
         flags = GetLe16(&f->payload[FW_PACKAGE_HEADER]);
 
-    /* 同包续传: 会话仍在 UP_RECV 且包首 300B 完全一致 -> 直接告知续传偏移 */
-    if (s_up_state == UP_RECV &&
-        memcmp(s_hdr, f->payload, FW_PACKAGE_HEADER) == 0)
+    /* 已开始的会话只接受同包续传。切换包前必须先中止或等待超时，
+     * 避免意外的 BEGIN 擦掉进度或在原 APP 已失效时跳过版本检查。 */
+    if (s_up_state != UP_IDLE)
     {
-        SendOffset(UBP_CMD_BEGIN, UBP_ST_OK, f->seq, s_offset);
-        return;
-    }
-
-    /* DONE 阶段不允许重开 BEGIN (防止复位前擦除刚提交的新固件) */
-    if (s_up_state == UP_DONE)
-    {
-        SendResp(UBP_CMD_BEGIN, UBP_ST_BAD_STATE, f->seq, NULL, 0);
+        if (s_up_state == UP_RECV &&
+            memcmp(s_hdr, f->payload, FW_PACKAGE_HEADER) == 0)
+            SendOffset(UBP_CMD_BEGIN, UBP_ST_OK, f->seq, s_offset);
+        else
+            SendResp(UBP_CMD_BEGIN, UBP_ST_BAD_STATE, f->seq, NULL, 0);
         return;
     }
 
@@ -268,6 +265,7 @@ static void HandleData(const ubp_frame_t *f)
 {
     uint32_t off;
     uint32_t data_len;
+    flash_err_t err;
 
     if (s_up_state != UP_RECV)
     {
@@ -284,51 +282,28 @@ static void HandleData(const ubp_frame_t *f)
     off      = GetLe32(f->payload);
     data_len = (uint32_t)(f->len - 4u);
 
-    /* 越界 / 相对 APP 未 4 字节对齐: 拒绝写入并告知当前期望偏移 */
-    if (off < FW_PACKAGE_HEADER || off > s_pkg_size ||
-        ((off - FW_PACKAGE_HEADER) & 3u) != 0u)
+    /* 必须在写 Flash 之前拒绝越界或不足整字的中间帧，否则下次写入
+     * 将从未对齐地址开始。末帧按清单中的实际长度写入。 */
+    if (off < FW_PACKAGE_HEADER || off >= s_pkg_size ||
+        ((off - FW_PACKAGE_HEADER) & 3u) != 0u ||
+        data_len > s_pkg_size - off ||
+        (data_len < s_pkg_size - off && (data_len & 3u) != 0u))
     {
         SendOffset(UBP_CMD_DATA, UBP_ST_BAD_PARAM, f->seq, s_offset);
         return;
     }
 
-    if (off != s_offset)
+    /* 乱序或重复帧只回累积确认位置。 */
+    if (off == s_offset)
     {
-        /* 重复已确认区间 (off < s_offset) 或前序帧丢失造成空洞 (off > s_offset):
-         * 统一回累积确认位置, 发送端据此去重或从空洞起点重发 */
-        SendOffset(UBP_CMD_DATA, UBP_ST_OK, f->seq, s_offset);
-        return;
-    }
-
-    {
-        uint32_t pkg_remain = s_pkg_size - off;
-        uint32_t app_off    = off - FW_PACKAGE_HEADER;
-        uint32_t take       = data_len;
-        uint32_t app_remain = (app_off < s_manifest.size)
-                            ? (s_manifest.size - app_off) : 0u;
-
-        if (take > pkg_remain)
-            take = pkg_remain;
-        if (take > app_remain)
-            take = app_remain;
-
-        if (take > 0u)
+        err = Flash_Write(APP_ADDR + (off - FW_PACKAGE_HEADER), &f->payload[4], data_len);
+        if (err != FLASH_OK)
         {
-            flash_err_t ferr = Flash_Write(APP_ADDR + app_off, &f->payload[4], take);
-            if (ferr == FLASH_ERR_PARAM)
-            {
-                SendOffset(UBP_CMD_DATA, UBP_ST_BAD_PARAM, f->seq, s_offset);
-                return;
-            }
-            if (ferr != FLASH_OK)
-            {
-                SendOffset(UBP_CMD_DATA, UBP_ST_WRITE_FAIL, f->seq, s_offset);
-                Usart_WaitTxIdle();
-                FailAndRecover();
-                return;
-            }
-            s_offset += take;
+            SendOffset(UBP_CMD_DATA, UBP_ST_WRITE_FAIL, f->seq, s_offset);
+            FailAndRecover();
+            return;
         }
+        s_offset += data_len;
     }
 
     SendOffset(UBP_CMD_DATA, UBP_ST_OK, f->seq, s_offset);

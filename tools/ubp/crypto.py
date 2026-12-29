@@ -273,6 +273,17 @@ def format_version(version):
     return "v%d.%d" % (version >> 8, version & 0xFF)
 
 
+def check_app_vectors(app):
+    """按 flash.c 的 VectorsValid 规则检查 F411 运行地址和栈顶。"""
+    if len(app) < 10:
+        raise ValueError("APP 长度不足，缺少向量表或首条指令")
+    msp, reset = struct.unpack_from("<II", app)
+    if not (0x20000000 < msp <= 0x20020000 and msp % 4 == 0):
+        raise ValueError("APP 向量表的初始栈指针无效 (0x%08X)" % msp)
+    if not (0x08008009 <= reset < 0x08008000 + len(app) and reset & 1):
+        raise ValueError("APP 复位入口无效 (0x%08X)，请检查链接地址 0x08008000" % reset)
+
+
 def build_package_from_bytes(app_bytes, version, private_key, max_app_size=DEFAULT_MAX_APP_SIZE):
     if not app_bytes:
         raise ValueError("输入固件为空")
@@ -325,4 +336,8 @@ def verify_package_bytes(package, public_key, max_app_size=DEFAULT_MAX_APP_SIZE)
         return False, "signature invalid", info
     if hashlib.sha256(app).digest() != digest:
         return False, "app sha256 mismatch", info
+    try:
+        check_app_vectors(app)
+    except ValueError as exc:
+        return False, str(exc), info
     return True, "ok (%s, %d bytes)" % (format_version(version), size), info

@@ -4,6 +4,26 @@
 
 > Secure UART bootloader for STM32F411CEU6 using the custom windowed UBP protocol, with SHA-256 + RSA-2048 verification, power-fail-safe append-only metadata, automatic backup rollback, and a Python CLI.
 
+## v5.1.1 上板测试
+
+完整测试包已包含下表中的三个文件。从 Git 克隆后，可在 Windows 上运行 `python tools/build.py` 生成这些文件。构建使用 Keil AC5 和仓库的演示密钥。加上 `--test` 可通过 MinGW GCC 运行 PC 回归，全程无需连接开发板。
+
+| 文件 | 用途 |
+|---|---|
+| `bootloader/build/bootloader/Bootloader.bin` | 用 ST-Link 写入 `0x08000000` |
+| `app/build/app/App.signed.bin` | 通过串口安装的 v1.6 签名包 |
+| `app/build/app/App.bin` | 原始 APP，供阅读向量表、重新签名和回读比对 |
+
+连接 PA9 到 USB 串口 RX、PA10 到 TX，并共地。烧录 Bootloader 后复位，在仓库根目录运行以下命令。已安装 pyserial 时可跳过第一行。多个串口时为 `flash` 加上 `--port COM5`，为 `info` 加上位置参数 `COM5`，端口号按实际设备替换。
+
+```powershell
+python -m pip install pyserial
+python tools/bl.py flash app/build/app/App.signed.bin
+python tools/bl.py info --json
+```
+
+看到 `APP v1.6 started` 后，核对查询结果中的 `app_valid` 为 `true`，`app_version` 为 `v1.6`。首次安装没有旧备份。需要测试断电或连续异常回滚时，按[真机验收步骤](docs/recovery/README.md)操作。仓库密钥公开，仅适用于演示。
+
 ## 关键事实
 
 | 项 | 配置 |
@@ -15,7 +35,7 @@
 | 固件包 | `[manifest 44B][RSA-2048 签名 256B][APP 数据 N B]`（总长 `N + 300`） |
 | 密码算法 | SHA-256（软件）+ RSA-2048 PKCS#1 v1.5 验签（公钥指数 65537） |
 | 分区 | BL 16 KB / 元数据 16 KB（双半区追加日志）/ APP 224 KB / 备份镜像 224 KB / 快照 32 KB |
-| Bootloader 体积 | 13556 B / 16384 B 上限（Keil ARM Compiler 5 `-O2`，余量 2828 B） |
+| Bootloader 体积 | 13512 B / 16384 B 上限（Keil ARM Compiler 5 `-O2`，余量 2872 B） |
 | 上位机 | `bl` 命令（Python 3.8+，安装时自动引入 pyserial） |
 | 构建 | Windows Keil MDK 或 VSCode + EIDE，均使用 ARM Compiler 5 |
 
@@ -111,6 +131,7 @@ BootLoader/
 │   └── app.code-workspace
 ├── tools/
 │   ├── bl.py                上位机 CLI 入口
+│   ├── build.py             Keil 构建、签名和可选的无硬件回归
 │   └── ubp/                 UBP 客户端、协议编解码、RSA/SHA-256 签名实现
 ├── tests/host/              PC 端全链路仿真与端到端测试（直接编译真实固件源码）
 ├── keys/                    RSA-2048 密钥（仓库内为公开演示密钥）

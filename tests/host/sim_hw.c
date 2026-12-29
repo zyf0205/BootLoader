@@ -150,7 +150,7 @@ static void PollTestState(void)
 static DWORD WINAPI HardwareThread(LPVOID arg)
 {
     uint64_t last_ms = GetTickCount64();
-    uint64_t byte_budget = 0;
+    uint32_t tx_fraction = 0, rx_fraction = 0;
     uint8_t net_in[8192];
     int net_in_len = 0, net_in_off = 0;
     (void)arg;
@@ -171,33 +171,23 @@ static DWORD WINAPI HardwareThread(LPVOID arg)
 
         /* 1. TX: 按波特率输出字节到 socket */
         if (g_client != INVALID_SOCKET) {
-            uint32_t out[512];
+            /* 8N1 每字节 10 位。只保留不足一字节的余数，不累积空闲带宽。 */
+            char out[512];
             int n = 0;
-            int one = 1;
-            (void)one;
-            /* 1ms 内可发出的字节数 = baud / 10000 */
-            uint32_t allow = (g_baud / 10000u);
-            if (allow == 0) allow = 1;
-            if (allow > 512) allow = 512;
-
-            while (n < (int)allow && s_tx_tail != s_tx_head) {
-                out[n++] = s_tx_buf[s_tx_tail % UART_TX_CAP];
-                s_tx_tail++;
+            tx_fraction += g_baud;
+            uint32_t allow = tx_fraction / 10000u;
+            tx_fraction %= 10000u;
+            while (n < (int)allow && n < (int)sizeof(out) && s_tx_tail + n != s_tx_head) {
+                out[n] = (char)s_tx_buf[(s_tx_tail + n) % UART_TX_CAP];
+                n++;
             }
             if (n > 0) {
-                char tmp[512];
-                int i, sent = 0;
-                for (i = 0; i < n; i++) tmp[i] = (char)out[i];
-                sent = send(g_client, tmp, n, 0);
-                if (sent <= 0) {
-                    if (WSAGetLastError() != WSAEWOULDBLOCK) {
-                        closesocket(g_client);
-                        g_client = INVALID_SOCKET;
-                    }
-                } else if (sent < n) {
-                    /* 未全部发出则把剩余退回 ring (简单回推处理) */
-                    int rem = n - sent;
-                    s_tx_tail -= (uint32_t)rem;
+                int sent = send(g_client, out, n, 0);
+                if (sent > 0) {
+                    s_tx_tail += (uint32_t)sent;
+                } else if (WSAGetLastError() != WSAEWOULDBLOCK) {
+                    closesocket(g_client);
+                    g_client = INVALID_SOCKET;
                 }
             }
         } else {
@@ -226,9 +216,11 @@ static DWORD WINAPI HardwareThread(LPVOID arg)
             }
 
             /* 按当前波特率计算本毫秒最多消费多少字节进 DMA */
-            byte_budget += g_baud / 10000.0;   /* 每秒 baud 位 -> 每毫秒 baud/10 字节 -> 等下: baud bits/s, 1 byte=10bit -> 每 ms 字节 = baud/10000 */
-            while (byte_budget >= 1.0 && net_in_off < net_in_len) {
-                byte_budget -= 1.0;
+            rx_fraction += g_baud;
+            uint32_t allow = rx_fraction / 10000u;
+            rx_fraction %= 10000u;
+            while (allow > 0 && net_in_off < net_in_len) {
+                allow--;
                 if (net_in[net_in_off] == UBP_REQ_SOF0 && net_in_len - net_in_off >= 2 &&
                     net_in[net_in_off + 1] == UBP_REQ_SOF1 &&
                     g_drop_data_pct > 0) {
@@ -243,7 +235,6 @@ static DWORD WINAPI HardwareThread(LPVOID arg)
                             if (SimCrc16(&net_in[net_in_off + 2], 6u + plen) == rx_crc &&
                                 (uint32_t)(rand() % 100) < g_drop_data_pct) {
                                 net_in_off += (int)flen;
-                                byte_budget -= 1.0;
                                 continue;
                             }
                         }
